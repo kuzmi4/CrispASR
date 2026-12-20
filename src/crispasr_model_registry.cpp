@@ -59,6 +59,13 @@ constexpr Entry k_registry[] = {
     // constrained-decoding grammar. Apache-2.0 (base Trelis/tiron).
     {"tiron", "tiron-q4_k.bin",
      "https://huggingface.co/cstr/tiron-GGML/resolve/main/tiron-q4_k.bin", "~889 MB", nullptr, nullptr},
+    // TheWhisper Large v3 Turbo (#623): TheStageAI/thewhisper-large-v3-turbo
+    // (CC-BY-4.0, revision 27cace36991425c1836e6c5bc7ed1010a313c74e). Standard
+    // Whisper large-v3-turbo architecture (32L enc, 4L dec, 128 mels) on the
+    // whisper runtime (tools/ci-heavy/thewhisper_publish.py, run 50306463311).
+    {"thewhisper", "thewhisper-large-v3-turbo-q4_k.bin",
+     "https://huggingface.co/cstr/thewhisper-large-v3-turbo-GGML/resolve/6ca65424f45f7b73365e2808cfa74d7d62cc3be8/thewhisper-large-v3-turbo-q4_k.bin",
+     "~474 MB", nullptr, nullptr},
     // AudioSeal (Meta FAIR) — optional NEURAL watermark model (MIT code + weights).
     // Not a transcription/TTS backend: resolved by the name "audioseal" when the
     // user passes `--watermark-model auto`. CrispASR's built-in zero-dependency
@@ -103,6 +110,21 @@ constexpr Entry k_registry[] = {
     // (predictor cos 0.998 vs the upstream F32; ASR round-trip identical). #283.
     {"sidon", "sidon-v0.1-q8_0.gguf",
      "https://huggingface.co/cstr/Sidon-GGUF/resolve/main/sidon-v0.1-q8_0.gguf", "~335 MB", nullptr, nullptr},
+    // MT-Sidon (SaruLab, #675): per-speaker separation + restoration (--separate).
+    // Q8_0 passed every stage diff and gave Whisper transcripts identical to the
+    // PyTorch reference on CPU and CUDA (Colab L4). The published bytes equal
+    // heavy-cpu run 49462436968's (sha256 55417464...). Q4_K failed the
+    // predictor diff and is not published.
+    // Companion: NVIDIA's Nemotron-3-Diarization GGUF (OpenMDW-1.1), which says
+    // who speaks when. CC-BY-NC-4.0 weights: NON-COMMERCIAL use only.
+    {"mtsidon", "mt-sidon-q8_0.gguf", "https://huggingface.co/cstr/MT-Sidon-GGUF/resolve/1d4b0199b739201231ce5c099061bba22e3b2c37/mt-sidon-q8_0.gguf",
+     "~782 MB", "Nemotron-3-Diarization.q8_0.gguf",
+     "https://huggingface.co/nvidia/Nemotron-3-Diarization/resolve/52a432672732425e4c19765b9fec9b5810e6f4ba/"
+     "Nemotron-3-Diarization.q8_0.gguf",
+     "~107 MB",
+     "CC-BY-NC-4.0 — NON-COMMERCIAL use only (sarulab-speech/MT-Sidon, "
+     "https://huggingface.co/sarulab-speech/MT-Sidon); the Nemotron-3-Diarization companion is OpenMDW-1.1",
+     ",f16,q8_0,"},
     // GigaAM-v3 (ai-sage/GigaAM-v3) — Russian ASR. Default to the e2e_rnnt
     // revision at Q8_0: lowest WER, emits punctuation + casing + ITN, and its
     // transcript is byte-identical to the PyTorch reference. Q4_K is published
@@ -111,6 +133,29 @@ constexpr Entry k_registry[] = {
     {"gigaam", "gigaam-v3-e2e-rnnt-q8_0.gguf",
      "https://huggingface.co/cstr/gigaam-v3-GGUF/resolve/main/gigaam-v3-e2e-rnnt-q8_0.gguf", "~249 MB", nullptr,
      nullptr},
+    // GigaAM-v4 (ai-sage/GigaAM-v4, #619): Russian + English Zapformer. e2e RNN-T
+    // Q8_0 matched the PyTorch transcript on JFK and example.wav (CER 0, heavy-cpu
+    // 46648024779); the published bytes equal that run's (sha256 9347ba5a...).
+    {"gigaam-v4", "gigaam-v4-e2e-rnnt-q8_0.gguf",
+     "https://huggingface.co/cstr/gigaam-v4-GGUF/resolve/e871032515f71694ac45ee2cc9e1790ec58a718f/"
+     "gigaam-v4-e2e-rnnt-q8_0.gguf",
+     "~263 MB", nullptr, nullptr},
+    // GigaAM-Multilingual-v2 (ai-sage/GigaAM-Multilingual-v2 rnnt @c21483b5, #621):
+    // 21 languages, language hint via -l. F16 matched the PyTorch transcript on all
+    // 32 gate cases (en/ru/de/kk/ro, explicit hint and auto); Q8_0 on 30/32, max CER
+    // 0.038 (Kaggle v3). Published bytes equal that run's (sha256 a1914fda...).
+    {"gigaam-multilingual-v2", "gigaam-multilingual-v2-e2e-rnnt-q8_0.gguf",
+     "https://huggingface.co/cstr/gigaam-multilingual-v2-GGUF/resolve/16115dad78d959ab725350a294f58dd20fb3eaa1/"
+     "gigaam-multilingual-v2-e2e-rnnt-q8_0.gguf",
+     "~864 MB", nullptr, nullptr},
+    // Jais-ASR (IFM/Jais-ASR @1323995f, #614): Qwen3-Omni audio tower + K2-Horizon
+    // 3.7B LM, Arabic dialects + English. F16 matched the PyTorch transcript on all
+    // gate clips (CER 0) with every stage diff at cos >= 0.9995 (Kaggle v2); the
+    // published Q4_K is byte-identical to that gated run (sha256 dd51254b...).
+    {"jais-asr", "jais-asr-q4_k.gguf",
+     "https://huggingface.co/cstr/jais-asr-GGUF/resolve/94219ce6fdadbfead058824730a727d89c15dd25/"
+     "jais-asr-q4_k.gguf",
+     "~3.2 GB", nullptr, nullptr},
     // #324: speaker embedder for --diarize-method foxnose. NOT an ASR backend —
     // registered so --diarize-embedder auto can fetch it. ⚠ CC-BY-4.0 weights:
     // redistribution requires attribution (see THIRD_PARTY_NOTICES.txt).
@@ -253,16 +298,16 @@ constexpr Entry k_registry[] = {
      "https://huggingface.co/cstr/index-echo-9b-GGUF/resolve/main/index-echo-9b-decoder-f16.gguf", "~16.69 GiB"},
 
     {"qwen3", "qwen3-asr-0.6b-q4_k.gguf",
-     "https://huggingface.co/cstr/qwen3-asr-0.6b-GGUF/resolve/main/qwen3-asr-0.6b-q4_k.gguf", "~500 MB", nullptr, nullptr},
+     "https://huggingface.co/cstr/qwen3-asr-0.6b-GGUF/resolve/0ad0cd8fb1ac09d2b76233443afd7a2982ec7d1c/qwen3-asr-0.6b-q4_k.gguf", "~670 MB", nullptr, nullptr},
     {"qwen3-1.7b", "qwen3-asr-1.7b-q4_k.gguf",
-     "https://huggingface.co/cstr/qwen3-asr-1.7b-GGUF/resolve/main/qwen3-asr-1.7b-q4_k.gguf",
-     "~1.3 GB", nullptr, nullptr},
+     "https://huggingface.co/cstr/qwen3-asr-1.7b-GGUF/resolve/e03b1343bb603f92efe9318381465c080634f4f6/qwen3-asr-1.7b-q4_k.gguf",
+     "~1.6 GB", nullptr, nullptr},
     // confucius4-r2t2 (#445) — NetEase Youdao's streaming Qwen3-ASR-1.7B
     // fine-tune (tied lm_head). Carries qwen3asr.streaming_recipe=r2t2, which
     // enables the prefix-rollback realtime session (CrispasrRealtimeSession).
     // Weights are under the NetEase Youdao Model Use License, not open source.
     {"confucius4-r2t2", "confucius4-r2t2-q4_k.gguf",
-     "https://huggingface.co/cstr/confucius4-r2t2-GGUF/resolve/main/confucius4-r2t2-q4_k.gguf", "~1.5 GB", nullptr,
+     "https://huggingface.co/cstr/confucius4-r2t2-GGUF/resolve/4daf5d9602fbb044c30ee40b6170f5d43c36ee85/confucius4-r2t2-q4_k.gguf", "~1.6 GB", nullptr,
      nullptr, nullptr, "NetEase Youdao Model Use License (see https://huggingface.co/cstr/confucius4-r2t2-GGUF)"},
     // raon-speech (#455) — KRAFTON/Raon-Speech-9B, speech-to-text subset only
     // (Qwen3-Omni audio tower + EmbeddingAdaptor + Qwen3 36L LLM); runs on the
@@ -278,8 +323,23 @@ constexpr Entry k_registry[] = {
     // control tokens <digits><nofiller><verbatim> in the system turn via
     // qwen3asr.system_prefix). 45 languages. Apache-2.0.
     {"rumble-2-flash", "rumble-2-flash-q4_k.gguf",
-     "https://huggingface.co/cstr/rumble-2-flash-GGUF/resolve/main/rumble-2-flash-q4_k.gguf", "~400 MB", nullptr,
+     "https://huggingface.co/cstr/rumble-2-flash-GGUF/resolve/4e3ff0e297d37c65f265c65f12f1a5aa3c526c4a/rumble-2-flash-q4_k.gguf", "~470 MB", nullptr,
      nullptr},
+    // oruk-fourier-2b (#623) — oruk/oruk-fourier-2b, an English fine-tune of
+    // Qwen3-ASR-1.7B on the standard qwen3 runtime. F16 matches the original
+    // qwen_asr package at every stage. CC-BY-NC-4.0: NON-COMMERCIAL, so -m auto
+    // needs --accept-license cc-by-nc-4.0 (or CRISPASR_ACCEPT_LICENSE).
+    {"oruk-fourier-2b", "oruk-fourier-2b-q4_k.gguf",
+     "https://huggingface.co/cstr/oruk-fourier-2b-GGUF/resolve/cf9298143655d4e1f78adcb9c4434de79d4d3f80/oruk-fourier-2b-q4_k.gguf",
+     "~1.6 GB", nullptr, nullptr, nullptr,
+     "CC-BY-NC-4.0 — NON-COMMERCIAL use only (oruk/oruk-fourier-2b, https://huggingface.co/oruk/oruk-fourier-2b)"},
+    // odesa-1-mini — SperoAI/odesa-1-mini (PatientDesk AI / Spero Voice Lab,
+    // Apache-2.0), an English fine-tune of Qwen3-ASR-1.7B with the base config,
+    // tokenizer and chat template; standard qwen3 runtime. F16 matches the
+    // original qwen_asr package at every stage (tools/ci-heavy/odesa_publish.py).
+    {"odesa-1-mini", "odesa-1-mini-q4_k.gguf",
+     "https://huggingface.co/cstr/odesa-1-mini-GGUF/resolve/c1d3f840e813a253caa0a31bd4eb1cd5c89b2547/odesa-1-mini-q4_k.gguf", "~1.6 GB",
+     nullptr, nullptr},
     // Qwen3-ASR-1.7B fine-tuned for Japanese anime/galgame speech (Apache-2.0).
     // Same architecture as qwen3-1.7b; uses the standard qwen3 backend.
     {"qwen3-ja-anime", "qwen3-asr-1.7b-ja-anime-q4_k.gguf",
@@ -287,8 +347,8 @@ constexpr Entry k_registry[] = {
      "~1.3 GB", nullptr, nullptr},
     // Musci-ASR-qwen-1019 (#595): GRPO fine-tune of Qwen3-ASR-1.7B (Apache-2.0),
     // config/tokenizer/template identical to the base; standard qwen3 backend.
-    {"musci-asr", "musci-asr-qwen-1019-q4_k.gguf",
-     "https://huggingface.co/cstr/musci-asr-qwen-1019-GGUF/resolve/main/musci-asr-qwen-1019-q4_k.gguf", "~1.5 GB",
+    {"musci-asr", "musci-asr-qwen-1019-q4_k-imatrix.gguf",
+     "https://huggingface.co/cstr/musci-asr-qwen-1019-GGUF/resolve/19552b8eb42ef3ca15eb4c1c6543f57cb9f5f7b1/musci-asr-qwen-1019-q4_k-imatrix.gguf", "~1.6 GB",
      nullptr, nullptr},
     // higgs-audio-v3-stt: Whisper-large-v3 encoder + Qwen3-1.7B decoder (Apache-2.0).
     {"higgs-stt", "higgs-stt-q4_k.gguf",
@@ -298,8 +358,8 @@ constexpr Entry k_registry[] = {
     // offline. It uses the standard qwen3 backend at runtime; the upstream
     // router is not required for this always-on robust path.
     {"mega-asr", "mega-asr-1.7b-q4_k.gguf",
-     "https://huggingface.co/cstr/mega-asr-GGUF/resolve/main/mega-asr-1.7b-q4_k.gguf",
-     "~1.3 GB", nullptr, nullptr},
+     "https://huggingface.co/cstr/mega-asr-GGUF/resolve/24718ffd5c69c5993caf2eab8e0e89d80e89544c/mega-asr-1.7b-q4_k.gguf",
+     "~1.6 GB", nullptr, nullptr},
     // FunAudioLLM/Fun-ASR-Nano-2512: 70 SANM encoder blocks + 2-block
     // Transformer adaptor + Qwen3-0.6B LLM decoder. zh/yue/en/ja/ko.
     // Only F16 ships today (Q4_K + Q8_0 pending). Upstream code is
@@ -825,10 +885,14 @@ constexpr Entry k_registry[] = {
     // architecture shipped in transformers' ParakeetForTDT format with a
     // base-3 packed ternary encoder; the converter dequantises it exactly
     // (--hf). Transcripts equal transformers and moondream Photon at F16,
-    // Q8_0 and Q4_K on en + de.
-    {"parakeet-redux", "parakeet-redux-q4_k.gguf",
-     "https://huggingface.co/cstr/parakeet-redux-GGUF/resolve/main/parakeet-redux-q4_k.gguf", "~402 MB", nullptr,
-     nullptr, nullptr, "CC-BY-4.0 (see https://huggingface.co/moondream/parakeet-redux)"},
+    // Q8_0 and Q4_K on en + de. The default is Q2_0 (#624): --quant q2_0 keeps
+    // the ternary codes and scales as stock ggml Q2_0, all 264 encoder matrices
+    // bit-identical to the F16 dequantisation, transcripts identical to F16;
+    // 217 MB instead of 402 MB for Q4_K.
+    {"parakeet-redux", "parakeet-redux-q2_0.gguf",
+     "https://huggingface.co/cstr/parakeet-redux-GGUF/resolve/da54375705b594a5b8bedc0d36b75f068bd66e12/"
+     "parakeet-redux-q2_0.gguf",
+     "~217 MB", nullptr, nullptr, nullptr, "CC-BY-4.0 (see https://huggingface.co/moondream/parakeet-redux)"},
     // fluid-speech-pro (#595) — FluidVoice-Labs/fluid-speech-pro: parakeet-tdt-0.6b-v3
     // plus one FrameCleaner block after subsampling (encoder.fv_insert.*, run by
     // the parakeet runtime when present). Converted from the .nemo; F16/Q8_0
@@ -2037,6 +2101,8 @@ const Entry* find_by_backend(const std::string& backend) {
     // to select the Haas checkpoint rather than Parakeet's default model.
     if (core_backend::is_haas_alias(backend) && backend != "haas")
         return find_by_backend("haas");
+    if (backend == "gigaam-mlv2")
+        return find_by_backend("gigaam-multilingual-v2");
     // Fallback: the CLI passes the raw `--backend` alias (e.g. the short
     // `cosyvoice3` / `voxcpm2`) while the registry keys the canonical
     // `cosyvoice3-tts` / `voxcpm2-tts`. When the exact alias has no entry,
@@ -2094,8 +2160,8 @@ std::string strip_known_quant_suffix(const std::string& filename) {
     const size_t stem_end = filename.size() - dot.size();
     const std::string stem = filename.substr(0, stem_end);
     static const char* k_known_quants[] = {
-        "-q2_k", "-q3_k", "-q4_0", "-q4_1", "-q4_k", "-q4_k_m", "-q5_0",
-        "-q5_1", "-q5_k", "-q6_k", "-q8_0", "-f16",  "-bf16",
+        "-q2_0", "-q2_k", "-q3_k", "-q4_0", "-q4_1", "-q4_k", "-q4_k_m",
+        "-q5_0", "-q5_1", "-q5_k", "-q6_k", "-q8_0", "-f16",  "-bf16",
     };
     for (const char* q : k_known_quants) {
         const std::string suffix = q;
@@ -2118,8 +2184,8 @@ std::string apply_quant_to_filename(const std::string& filename, const std::stri
     const size_t stem_end = filename.size() - dot.size();
     const std::string stem = filename.substr(0, stem_end);
     static const char* k_known_quants[] = {
-        "-q2_k", "-q3_k", "-q4_0", "-q4_1", "-q4_k", "-q4_k_m", "-q5_0",
-        "-q5_1", "-q5_k", "-q6_k", "-q8_0", "-f16",  "-bf16",
+        "-q2_0", "-q2_k", "-q3_k", "-q4_0", "-q4_1", "-q4_k", "-q4_k_m",
+        "-q5_0", "-q5_1", "-q5_k", "-q6_k", "-q8_0", "-f16",  "-bf16",
     };
     for (const char* q : k_known_quants) {
         const std::string suffix = q;

@@ -275,6 +275,10 @@ static bool crispasr_model_quantize(const std::string& fname_inp, const std::str
     // to stop deriving the im2col geometry from the kernel's own shape.
     const bool is_crepe = (arch == "crepe");
     const bool is_tabcnn = (arch == "tabcnn");
+    // Cohere Transcribe 2: the word timestamp (CTC) head and the word boundary head stay at source
+    // precision, as upstream keeps them in fp32 (_keep_in_fp32_modules); they are ~12 M params and
+    // decide word times on frame-level near-ties.
+    const bool is_cohere_v2 = (arch == "cohere-transcribe-v2");
 
     // Mini BS RoFormer V2.5 shares one complex-mask decoder across all four
     // stems. Keep its spectral input projections and mask/gate heads at source
@@ -628,6 +632,17 @@ static bool crispasr_model_quantize(const std::string& fname_inp, const std::str
         const char* e = std::getenv("CRISPASR_QWEN3ASR_QUANT_AUDIO");
         return e && *e && *e != '0';
     }();
+    // Qwen3-ASR sub-6-bit recipe (#445): with plain Q4_K across the LLM, R2T2's
+    // first-step logits reach only cos 0.80 vs qwen_asr and, once the model picks
+    // the language itself, 9-14 of 41 FLEURS/JFK clips decode to EMPTY text.
+    // Keeping blk.*.attn_v + blk.*.ffn_down at Q6_K (llama.cpp's Q4_K_M idea) and
+    // the encoder front (audio.conv_out, proj1, proj2) at F16 costs +116 MB on
+    // the 1.7B and gave 0 empties with near-F16 error rates in 10 languages
+    // (CI 47351067730). CRISPASR_QWEN3ASR_PLAIN_Q4=1 restores the old recipe.
+    const bool qwen3asr_plain_q4 = []() {
+        const char* e = std::getenv("CRISPASR_QWEN3ASR_PLAIN_Q4");
+        return e && *e && *e != '0';
+    }();
 
     // Hikari (sbintuitions/hikari-medium): 24-layer causal encoder + 24-layer decoder.
     // Sub-8-bit enc.* compounds per-block drift across the 24 causal self-attention
@@ -765,13 +780,15 @@ static bool crispasr_model_quantize(const std::string& fname_inp, const std::str
     // non-terminating emission loop), and both heads are tiny — joint.* +
     // decoder.embed.* together are under 2 MB against a 220 M-param encoder, so
     // keeping them at source precision costs nothing. The CTC head (head.ctc.*)
-    // is the same argument, one matmul wide. Override with
+    // is the same argument, one matmul wide. The Multilingual-v2 language
+    // tensors (lang.*: embedding table, FiLM projections, late fusion) are
+    // F32 in the converter's output as well and stay so. Override with
     // CRISPASR_GIGAAM_QUANT_ALL=1.
     const bool is_gigaam = (arch == "gigaam");
     const char* env_gigaam_all = std::getenv("CRISPASR_GIGAAM_QUANT_ALL");
     const bool gigaam_quant_all = is_gigaam && env_gigaam_all && *env_gigaam_all && *env_gigaam_all != '0';
     if (is_gigaam && !gigaam_quant_all) {
-        printf("%s: gigaam — keeping joint.*, decoder.*, head.ctc.* and encoder.pre.* at source "
+        printf("%s: gigaam — keeping joint.*, decoder.*, head.ctc.*, encoder.pre.* and lang.* at source "
                "precision (override with CRISPASR_GIGAAM_QUANT_ALL=1)\n",
                __func__);
     }
@@ -868,6 +885,20 @@ static bool crispasr_model_quantize(const std::string& fname_inp, const std::str
                __func__);
     }
 
+    // Nemotron streaming RNN-T (arch "nemotron", #613): same joint argmax as
+    // parakeet, but over a 13088-token multilingual vocab, plus the language
+    // prompt projection (prompt_kernel.*). Quantizing them leaked rare-script
+    // tokens (Thai U+0E48 runs) into Mandarin output. All are tiny next to the
+    // encoder. Override with CRISPASR_NEMOTRON_QUANT_ALL=1.
+    const bool is_nemotron = (arch == "nemotron");
+    const char* env_nemotron_all = std::getenv("CRISPASR_NEMOTRON_QUANT_ALL");
+    const bool nemotron_quant_all = env_nemotron_all && *env_nemotron_all && *env_nemotron_all != '0';
+    if (is_nemotron && !nemotron_quant_all) {
+        printf("%s: nemotron — keeping joint.*, decoder.embed.* and prompt_kernel.* at source precision "
+               "(override with CRISPASR_NEMOTRON_QUANT_ALL=1)\n",
+               __func__);
+    }
+
     // Sidon speech restoration (arch "sidon"): w2v-BERT predictor + continuous
     // DAC. The 64 attention/FFN matrices (1024x1024, 1024x4096) are the bulk and
     // quantize normally; the DAC decoder is 3-D conv and is skipped by ok_dims.
@@ -888,7 +919,11 @@ static bool crispasr_model_quantize(const std::string& fname_inp, const std::str
     // fallback to legacy Q4_0 — the crudest 4-bit type, not a k-quant — which is
     // the worst place in this model to spend precision. Keeping both at source
     // precision costs ~235 KB on a 251 MB q4_k file (0.09 %).
-    const bool is_sidon = (arch == "sidon");
+    //
+    // MT-Sidon (arch "mtsidon", #675) shares the encoder and the decoder. Its
+    // latent output head (readout.head.2, 1280 x 32) also stays: 32 values per
+    // frame are everything the decoder sees, and the tensor is 80 KB.
+    const bool is_sidon = (arch == "sidon" || arch == "mtsidon");
     if (is_sidon) {
         printf("%s: sidon — keeping the relative-position distance_embedding and the feature "
                "projection at source precision (they are not 256-aligned and would fall back to Q4_0)\n",
@@ -1006,6 +1041,7 @@ static bool crispasr_model_quantize(const std::string& fname_inp, const std::str
             // `--q4_k` silently falls back to Q4_0. That fallback is why the q4
             // row costs so much -- it is Q4_0, not a k-quant.
             !(is_tabcnn && sname == "head.weight") &&
+            !(is_cohere_v2 && (sname.rfind("ctc.", 0) == 0 || sname.rfind("wb.", 0) == 0)) &&
             // Supertonic-3: allow-list vf.*/voc.* (see is_supertonic note).
             !(is_supertonic && !(sname.rfind("vf.", 0) == 0 || sname.rfind("voc.", 0) == 0)) &&
             !(is_granite_family && !granite_quant_all && sname.find("enc.") == 0) &&
@@ -1129,7 +1165,8 @@ static bool crispasr_model_quantize(const std::string& fname_inp, const std::str
             // Sidon: relative-position lookup table + the input feature
             // projection stay at source precision (see the is_sidon note above).
             !(is_sidon && (sname.find("self_attn.distance_embedding.") != std::string::npos ||
-                           sname.find("feature_projection.projection.") != std::string::npos)) &&
+                           sname.find("feature_projection.projection.") != std::string::npos ||
+                           sname == "readout.head.2.weight")) &&
             !(is_higgs && (sname == "token_embd.weight" || sname == "output.weight")) &&
             !(is_miotts && sname.find("codec.") == 0) &&
             !(is_arktts &&
@@ -1137,12 +1174,14 @@ static bool crispasr_model_quantize(const std::string& fname_inp, const std::str
                sname.find("fast_embeddings") == 0 || sname.find("fast_output") == 0)) &&
             !(is_parakeet && parakeet_is_rnnt && !parakeet_quant_all &&
               (sname.find("joint.") == 0 || sname.find("decoder.embed") == 0)) &&
+            !(is_nemotron && !nemotron_quant_all &&
+              (sname.find("joint.") == 0 || sname.find("decoder.embed") == 0 || sname.find("prompt_kernel.") == 0)) &&
             // encoder.pre.* stays unquantized for the same reason it is F32 in the
             // converter: the mel is un-normalized log-mel, so the subsampling convs
             // carry large values whose rounding error cascades through all 16 blocks.
             !(is_gigaam && !gigaam_quant_all &&
               (sname.find("joint.") == 0 || sname.find("decoder.") == 0 || sname.find("head.ctc.") == 0 ||
-               sname.find("encoder.pre.") == 0 || sname.find("preprocessor.") == 0)) &&
+               sname.find("encoder.pre.") == 0 || sname.find("preprocessor.") == 0 || sname.find("lang.") == 0)) &&
             !(t5_keep_embed && (sname.find("shared.embed") == 0 || sname.find("lm_head") == 0)) &&
             !(is_marian && std::any_of(marian_keep.begin(), marian_keep.end(),
                                        [&](const std::string& k) { return sname.find(k) != std::string::npos; })) &&
@@ -1270,6 +1309,22 @@ static bool crispasr_model_quantize(const std::string& fname_inp, const std::str
         if (is_qwen3_asr && !qwen3asr_quant_audio && sname.find("audio.") == 0 && should_quantize &&
             ggml_is_quantized(target_types[i]) && target_types[i] != GGML_TYPE_Q8_0) {
             target_types[i] = (ncols % ggml_blck_size(GGML_TYPE_Q8_0) == 0) ? GGML_TYPE_Q8_0 : t->type;
+        }
+
+        // Qwen3-ASR sub-6-bit recipe (see qwen3asr_plain_q4 above).
+        // Keyed on the requested type, not target_types[i]: the audio floor
+        // above has already moved the front-end projections to Q8_0.
+        if (is_qwen3_asr && !qwen3asr_plain_q4 && should_quantize && ggml_is_quantized(qtype) &&
+            qtype != GGML_TYPE_Q8_0 && qtype != GGML_TYPE_Q6_K && ggml_is_quantized(target_types[i])) {
+            const bool llm_sensitive =
+                sname.rfind("blk.", 0) == 0 &&
+                (sname.size() >= 14 &&
+                 (sname.compare(sname.size() - 14, 14, ".attn_v.weight") == 0 ||
+                  (sname.size() >= 16 && sname.compare(sname.size() - 16, 16, ".ffn_down.weight") == 0)));
+            if (llm_sensitive && target_types[i] != GGML_TYPE_Q8_0 && ncols % ggml_blck_size(GGML_TYPE_Q6_K) == 0)
+                target_types[i] = GGML_TYPE_Q6_K;
+            if (sname == "audio.conv_out.weight" || sname == "audio.proj1.weight" || sname == "audio.proj2.weight")
+                target_types[i] = GGML_TYPE_F16;
         }
 
         // Hikari causal encoder Q8_0 floor (see is_hikari note above).

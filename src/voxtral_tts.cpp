@@ -31,11 +31,13 @@
 #include "voxtral_tekken_vocab.h" // #338 active-vocabulary bound
 
 #include "core/attention.h"
+#include "core/backend_status.h"
 #include "core/conv.h"
 #include "core/ffn.h"
 #include "core/gguf_loader.h"
 #include "core/gpu_backend_pref.h"
 #include "core/crispasr_env.h"
+#include "core/dac_decoder.h"
 
 #include "ggml.h"
 #include "ggml-alloc.h"
@@ -221,6 +223,7 @@ struct voxtral_tts_model {
 // ---------------------------------------------------------------------------
 
 struct voxtral_tts_context {
+    std::string last_error; // why the last synthesize returned NULL (voxtral_tts_last_error)
     voxtral_tts_hparams hp;
     voxtral_tts_model model;
     voxtral_tts_vocab vocab;
@@ -251,6 +254,7 @@ struct voxtral_tts_context {
     ggml_backend_buffer_t kv_buf = nullptr;
     ggml_tensor* kv_k = nullptr; // (head_dim, max_ctx, n_kv, n_layers)
     ggml_tensor* kv_v = nullptr;
+    int kv_max_ctx = 0;
     int kv_used = 0;
 
     // Voice name list (for list_voices API)
@@ -574,6 +578,15 @@ extern "C" voxtral_tts_context* voxtral_tts_init_from_file(const char* path_mode
 
     core_gguf::free_metadata(gctx);
 
+    // The codec's ALiBi slopes come from ggml_soft_max_ext (vtts_codec_tfm_layer),
+    // which matches them only for a power-of-two head count.
+    const int cnh = (int)hp.codec_n_heads;
+    if (cnh <= 0 || (cnh & (cnh - 1)) != 0) {
+        fprintf(stderr, "voxtral_tts: codec.n_heads = %d, needs a power of two\n", cnh);
+        delete ctx;
+        return nullptr;
+    }
+
     // Load weights
     ggml_backend_t be = core_cpu_backend::init();
     ctx->backend_cpu = be;
@@ -770,9 +783,23 @@ extern "C" voxtral_tts_context* voxtral_tts_init_from_file(const char* path_mode
 // KV cache
 // ---------------------------------------------------------------------------
 
+// Frees the KV cache; the next voxtral_tts_kv_init allocates afresh.
+static void voxtral_tts_kv_release(voxtral_tts_context* ctx) {
+    if (ctx->kv_buf)
+        ggml_backend_buffer_free(ctx->kv_buf);
+    if (ctx->kv_ctx)
+        ggml_free(ctx->kv_ctx);
+    ctx->kv_buf = nullptr;
+    ctx->kv_ctx = nullptr;
+    ctx->kv_k = ctx->kv_v = nullptr;
+    ctx->kv_max_ctx = 0;
+}
+
 static bool voxtral_tts_kv_init(voxtral_tts_context* ctx, int max_ctx) {
-    if (ctx->kv_k)
+    // Reuse a cache that is large enough, else regrow: callers size it per call.
+    if (ctx->kv_k && ctx->kv_max_ctx >= max_ctx)
         return true;
+    voxtral_tts_kv_release(ctx);
     const auto& hp = ctx->hp;
     ggml_init_params ip = {2 * ggml_tensor_overhead(), nullptr, true};
     ctx->kv_ctx = ggml_init(ip);
@@ -783,9 +810,11 @@ static bool voxtral_tts_kv_init(voxtral_tts_context* ctx, int max_ctx) {
     ctx->kv_buf = ggml_backend_alloc_ctx_tensors(ctx->kv_ctx, kv_be);
     if (!ctx->kv_buf) {
         fprintf(stderr, "voxtral_tts: kv cache alloc failed (max_ctx=%d)\n", max_ctx);
+        voxtral_tts_kv_release(ctx); // no kv_k/kv_v without memory behind them
         return false;
     }
     ggml_backend_buffer_clear(ctx->kv_buf, 0);
+    ctx->kv_max_ctx = max_ctx;
     if (ctx->verbosity >= 1) {
         size_t total = ggml_nbytes(ctx->kv_k) + ggml_nbytes(ctx->kv_v);
         fprintf(stderr, "voxtral_tts: kv cache %.0f MiB (max_ctx=%d)\n", total / 1048576.0, max_ctx);
@@ -1430,24 +1459,21 @@ static std::vector<float> vtts_codec_embed(voxtral_tts_context* ctx, const std::
     return emb;
 }
 
-// ALiBi + causal + sliding-window bias for one stage, laid out for a ggml scores
-// tensor (n_kv=T, n_q=T, heads): flat = h*T*T + i*T + j (i=query, j=key).
-static std::vector<float> vtts_codec_alibi_bias(int T, int window, int n_heads) {
-    std::vector<float> bias((size_t)n_heads * T * T);
-    for (int h = 0; h < n_heads; h++) {
-        float slope = std::pow(2.0f, -(float)(h + 1)); // 2^-(h+1)
-        for (int i = 0; i < T; i++)
-            for (int j = 0; j < T; j++)
-                bias[(size_t)h * T * T + (size_t)i * T + j] =
-                    (j <= i && j > i - window) ? slope * (float)(j - i) : -INFINITY;
-    }
-    return bias;
+// Causal + sliding-window mask for one stage, laid out for a ggml scores tensor
+// (n_kv=T, n_q=T): flat = i*T + j (i=query, j=key). Inside the window it holds
+// j - i, which ggml_soft_max_ext scales by each head's ALiBi slope.
+static std::vector<float> vtts_codec_window_mask(int T, int window) {
+    std::vector<float> mask((size_t)T * T);
+    for (int i = 0; i < T; i++)
+        for (int j = 0; j < T; j++)
+            mask[(size_t)i * T + j] = (j <= i && j > i - window) ? (float)(j - i) : -INFINITY;
+    return mask;
 }
 
 // One codec transformer layer (ALiBi attention + QK-norm + layer_scale + SwiGLU).
-// x is (D, T); bias is the precomputed (T, T, heads) ALiBi/window tensor.
+// x is (D, T); mask is the stage's (T, T) window mask from vtts_codec_window_mask.
 static ggml_tensor* vtts_codec_tfm_layer(ggml_context* ctx0, ggml_tensor* x, const voxtral_tts_codec_tfm_layer& l,
-                                         ggml_tensor* bias, const voxtral_tts_hparams& hp) {
+                                         ggml_tensor* mask, const voxtral_tts_hparams& hp) {
     const int D = hp.codec_dim, nh = hp.codec_n_heads, hd = hp.codec_head_dim;
     const int T = (int)x->ne[1];
     const float scale = 1.0f / std::sqrt((float)hd);
@@ -1465,9 +1491,9 @@ static ggml_tensor* vtts_codec_tfm_layer(ggml_context* ctx0, ggml_tensor* x, con
     K = ggml_cont(ctx0, ggml_permute(ctx0, ggml_reshape_3d(ctx0, K, hd, nh, T), 0, 2, 1, 3));
     ggml_tensor* V3 = ggml_reshape_3d(ctx0, V, hd, nh, T);
     ggml_tensor* scores = ggml_mul_mat(ctx0, K, Q); // (T,T,nh)
-    scores = ggml_scale(ctx0, scores, scale);
-    scores = ggml_add(ctx0, scores, bias); // ALiBi + causal + window
-    scores = ggml_soft_max(ctx0, scores);
+    // ALiBi + causal + window. With max_bias = nh and nh a power of two (checked
+    // at load), ggml's slope for head h is 2^-(h+1), the codec's.
+    scores = ggml_soft_max_ext(ctx0, scores, mask, scale, (float)nh);
     V3 = ggml_cont(ctx0, ggml_permute(ctx0, V3, 0, 2, 1, 3)); // (hd,T,nh)
     V3 = ggml_cont(ctx0, ggml_permute(ctx0, V3, 1, 0, 2, 3)); // (T,hd,nh)
     ggml_tensor* attn = ggml_mul_mat(ctx0, V3, scores);       // (hd,T,nh)
@@ -1495,13 +1521,12 @@ static ggml_tensor* vtts_codec_causal_conv(ggml_context* ctx0, ggml_tensor* x, g
     return y;
 }
 
-// Full codec decode → interleaved PCM (T_final × 240 samples). Runs as one graph.
-static std::vector<float> vtts_codec_decode(voxtral_tts_context* ctx, const std::vector<int>& codes, int n_frames) {
+// Codec decode of n_frames as one graph → interleaved PCM (T_final × 240 samples).
+static std::vector<float> vtts_codec_decode_graph(voxtral_tts_context* ctx, const std::vector<int>& codes,
+                                                  int n_frames) {
     const auto& hp = ctx->hp;
     const auto& m = ctx->model;
-    const int D = hp.codec_dim;
     const int Dc = hp.codec_semantic_dim + VTTS_ACOUSTIC_DIM; // 292
-    const int nh = hp.codec_n_heads;
 
     if (ctx->semantic_cb_host.empty()) {
         fprintf(stderr, "voxtral_tts: codec needs semantic_cb (GGUF tensor or CRISPASR_VOXTRAL_TTS_SEMANTIC_CB)\n");
@@ -1513,9 +1538,6 @@ static std::vector<float> vtts_codec_decode(voxtral_tts_context* ctx, const std:
     Ts[0] = n_frames;
     for (int s = 1; s < 4; s++)
         Ts[s] = Ts[s - 1] * hp.codec_conv_strides[s]; // strides {1,2,2,2}
-    std::vector<std::vector<float>> biases(4);
-    for (int s = 0; s < 4; s++)
-        biases[s] = vtts_codec_alibi_bias(Ts[s], VTTS_CODEC_WINDOWS[s], nh);
 
     ggml_init_params ip = {ctx->compute_meta.size(), ctx->compute_meta.data(), true};
     ggml_context* ctx0 = ggml_init(ip);
@@ -1524,11 +1546,11 @@ static std::vector<float> vtts_codec_decode(voxtral_tts_context* ctx, const std:
     ggml_tensor* emb_in = ggml_new_tensor_2d(ctx0, GGML_TYPE_F32, n_frames, Dc); // (T,292)
     ggml_set_name(emb_in, "emb");
     ggml_set_input(emb_in);
-    ggml_tensor* bias_in[4];
+    ggml_tensor* mask_in[4];
     for (int s = 0; s < 4; s++) {
-        bias_in[s] = ggml_new_tensor_3d(ctx0, GGML_TYPE_F32, Ts[s], Ts[s], nh);
-        ggml_set_name(bias_in[s], ("bias" + std::to_string(s)).c_str());
-        ggml_set_input(bias_in[s]);
+        mask_in[s] = ggml_new_tensor_2d(ctx0, GGML_TYPE_F32, Ts[s], Ts[s]);
+        ggml_set_name(mask_in[s], ("mask" + std::to_string(s)).c_str());
+        ggml_set_input(mask_in[s]);
     }
 
     // Input conv (292→1024, k3) → (1024, T)
@@ -1537,7 +1559,7 @@ static std::vector<float> vtts_codec_decode(voxtral_tts_context* ctx, const std:
 
     for (int stage = 0; stage < 4; stage++) {
         for (int li = 0; li < hp.codec_tfm_lengths[stage]; li++)
-            x = vtts_codec_tfm_layer(ctx0, x, m.codec_tfm_blocks[stage][li], bias_in[stage], hp);
+            x = vtts_codec_tfm_layer(ctx0, x, m.codec_tfm_blocks[stage][li], mask_in[stage], hp);
         if (stage < 3) {
             // Causal ConvTranspose1d (1024→1024, k4, s2): crop trailing K-stride=2.
             auto& c = m.codec_convs[stage + 1];
@@ -1560,8 +1582,10 @@ static std::vector<float> vtts_codec_decode(voxtral_tts_context* ctx, const std:
         return {};
     }
     ggml_backend_tensor_set(ggml_graph_get_tensor(gf, "emb"), emb.data(), 0, emb.size() * sizeof(float));
-    for (int s = 0; s < 4; s++)
-        ggml_backend_tensor_set(bias_in[s], biases[s].data(), 0, biases[s].size() * sizeof(float));
+    for (int s = 0; s < 4; s++) {
+        const std::vector<float> mask = vtts_codec_window_mask(Ts[s], VTTS_CODEC_WINDOWS[s]);
+        ggml_backend_tensor_set(mask_in[s], mask.data(), 0, mask.size() * sizeof(float));
+    }
     if (ggml_backend_sched_graph_compute(ctx->sched, gf) != GGML_STATUS_SUCCESS) {
         ggml_free(ctx0);
         return {};
@@ -1571,18 +1595,65 @@ static std::vector<float> vtts_codec_decode(voxtral_tts_context* ctx, const std:
     std::vector<float> pcm(n_samples);
     ggml_backend_tensor_get(pcm_t, pcm.data(), 0, (size_t)n_samples * sizeof(float));
     ggml_free(ctx0);
+    // On Metal a failed command buffer (e.g. out of memory) surfaces only in the
+    // read above, which leaves the buffer's old contents in pcm (#683).
+    if (!core_backend::sched_results_valid(ctx->sched)) {
+        fprintf(stderr, "voxtral_tts: codec decode failed on the GPU (%d frames); the output is not valid\n", n_frames);
+        ctx->last_error = "the codec decode failed on the GPU (" + std::to_string(n_frames) +
+                          " frames), most likely out of memory; the GPU backend stays unusable until the session "
+                          "is recreated";
+        return {};
+    }
     return pcm;
+}
+
+// Frames per codec graph (20.5 s). Each stage's attention bias is (T, T, heads) with T up to 8 × frames,
+// so one graph over 2000 frames (160 s) needs 8.2 GB for the last stage's bias alone.
+static constexpr int VTTS_CODEC_PIECE_FRAMES = 256;
+
+// Codec decode in pieces, each with the frames around it that reach its samples (#683). How far back a frame
+// reaches: every convolution across its kernel and every layer across its window, each at its stage's rate.
+// 18 frames for the released codec.
+static std::vector<float> vtts_codec_decode(voxtral_tts_context* ctx, const std::vector<int>& codes, int n_frames) {
+    const auto& hp = ctx->hp;
+    double reach = 0;
+    int rate = 1;
+    for (int s = 0; s < 4; s++) {
+        rate *= hp.codec_conv_strides[s];
+        reach += (double)(hp.codec_conv_kernels[s] - 1 + hp.codec_tfm_lengths[s] * (VTTS_CODEC_WINDOWS[s] - 1)) / rate;
+    }
+    const ggml_tensor* out = ctx->model.codec_output.weight; // (K, Cin, samples per position)
+    reach += (double)(out->ne[0] - 1) / rate;
+    const size_t stride = 1 + VTTS_ACOUSTIC_DIM;
+    return core_dac::decode_overlap_save(
+        n_frames, rate * (int)out->ne[2], VTTS_CODEC_PIECE_FRAMES, (int)std::ceil(reach), [&](int start, int n) {
+            std::vector<int> piece(codes.begin() + start * stride, codes.begin() + (start + n) * stride);
+            return vtts_codec_decode_graph(ctx, piece, n);
+        });
 }
 
 // ---------------------------------------------------------------------------
 // Synthesize (LLM AR + FM ODE + codec decode)
 // ---------------------------------------------------------------------------
 
+extern "C" const char* voxtral_tts_last_error(voxtral_tts_context* ctx) {
+    return ctx && !ctx->last_error.empty() ? ctx->last_error.c_str() : nullptr;
+}
+
 extern "C" float* voxtral_tts_synthesize(voxtral_tts_context* ctx, const char* text, const char* voice,
                                          int* out_n_samples) {
     if (!ctx || !text || !out_n_samples)
         return nullptr;
     *out_n_samples = 0;
+    ctx->last_error.clear();
+    // A Metal command buffer that failed (e.g. out of memory) leaves the backend refusing every later graph
+    // (#683). Say so up front instead of failing somewhere later with a misleading reason.
+    if (ctx->sched && !core_backend::sched_results_valid(ctx->sched)) {
+        ctx->last_error = "the GPU backend is in an error state after an earlier failure (most likely out of "
+                          "memory); recreate the session to recover";
+        fprintf(stderr, "voxtral_tts: %s\n", ctx->last_error.c_str());
+        return nullptr;
+    }
 
     const auto& m = ctx->model;
 
@@ -1662,8 +1733,9 @@ extern "C" float* voxtral_tts_synthesize(voxtral_tts_context* ctx, const char* t
     // Step 4: KV cache + LLM prefill, then feed one AUDIO token (24) to obtain the
     // frame-0 conditioning hidden state (matching the reference AR loop: after
     // prefill the first decode step embeds the AUDIO placeholder). max_ctx budgets
-    // the prompt plus up to 2048 generated audio frames (~164 s at 12.5 Hz).
-    if (!voxtral_tts_kv_init(ctx, T_prompt + 2048))
+    // the prompt, that token and every frame the loop below may generate.
+    const int max_frames = 2000; // ~160 s at 12.5 Hz
+    if (!voxtral_tts_kv_init(ctx, T_prompt + 1 + max_frames))
         return nullptr;
     voxtral_tts_kv_reset(ctx);
 
@@ -1688,7 +1760,6 @@ extern "C" float* voxtral_tts_synthesize(voxtral_tts_context* ctx, const char* t
     // Step 5: Autoregressive audio-code generation.
     //   frame: acoustic_forward(h) → 37 codes; stop at [END]; else embed codes
     //   back (audio_embd sum) → next LLM input → hidden for the next frame.
-    const int max_frames = 2000; // ~160 s at 12.5 Hz
     std::vector<int> all_codes;
     std::vector<float> h = h0;
     int n_past = T_prompt + 1;
@@ -1810,10 +1881,7 @@ extern "C" void voxtral_tts_free(voxtral_tts_context* ctx) {
         ggml_free(ctx->fm_ctx);
     if (ctx->sched)
         ggml_backend_sched_free(ctx->sched);
-    if (ctx->kv_buf)
-        ggml_backend_buffer_free(ctx->kv_buf);
-    if (ctx->kv_ctx)
-        ggml_free(ctx->kv_ctx);
+    voxtral_tts_kv_release(ctx);
     if (ctx->buf)
         core_gguf::release_weight_buffer(ctx->buf);
     if (ctx->ctx_w)

@@ -137,6 +137,12 @@ struct Params {
     // of the per-audio max. Ignored for other normalization modes.
     float fixed_max = 1.5f;
 
+    // For Normalization::GlobalClipMax: take the clip ceiling from this
+    // percentile of the real (unpadded) frames instead of their maximum, so a
+    // short loud transient no longer raises the floor for the whole input.
+    // Values outside (0, 100) mean the maximum (the default).
+    float clip_percentile = 100.0f;
+
     // Apply symmetric padding of n_fft/2 samples before/after the input
     // (matches torchaudio / NeMo center=True). Set false if the caller has
     // already padded the input.
@@ -263,5 +269,11 @@ std::vector<float> build_htk_fb(int sr, int n_fft, int n_mels, float fmin, float
 // Same arg semantics as build_htk_fb. Returns the same flat shape.
 std::vector<float> build_slaney_fb(int sr, int n_fft, int n_mels, float fmin, float fmax,
                                    FbLayout layout = FbLayout::MelsFreqs);
+
+// Some checkpoints store their symmetric Hann window and Slaney filterbank rounded to bf16, while the reference
+// implementation computes both at full precision. The rounded window leaks loud low bands into near-silent high ones.
+// Replaces each buffer by the exact values when it equals them up to that rounding; anything else is left unchanged.
+// mel_fb is [n_mels, n_freqs]. Returns how many of the two were replaced.
+int restore_rounded_frontend(std::vector<float>& window, std::vector<float>& mel_fb, int sr, int n_fft, int n_mels);
 
 } // namespace core_mel

@@ -613,6 +613,12 @@ endif()
 find_package(Threads REQUIRED)
 target_link_libraries(crispasr-lib PUBLIC ggml Threads::Threads audioseal crispasr-core snac ${CMAKE_DL_LIBS})
 
+if (CMAKE_SYSTEM_NAME STREQUAL "Linux" AND BUILD_SHARED_LIBS AND GGML_BACKEND_DL)
+    # Backend modules are loaded through the ggml registry. Reject direct
+    # references to module symbols when linking libcrispasr.
+    target_link_options(crispasr-lib PRIVATE "LINKER:-z,defs")
+endif()
+
 # glint — in-tree clean-room codec suite. crispasr_audio.cpp uses its AAC-LC
 # decoder for cross-platform raw-ADTS (.aac) input (glint target is defined
 # later via add_subdirectory(glint); CMake resolves the link at generate time).
@@ -1235,6 +1241,22 @@ if(NOT MSVC)
 endif()
 
 # ---------------------------------------------------------------------------
+# Cohere Transcribe 2 / Nano (cohere_asr_v2) — FastConformer (RoPE, RMSNorm,
+# SwiGLU) + GQA decoder. Separate from `cohere` so v1 GGUFs are untouched.
+# ---------------------------------------------------------------------------
+add_library(cohere_v2 STATIC
+            cohere_v2.h
+            cohere_v2.cpp
+            )
+target_include_directories(cohere_v2 PUBLIC . ../include)
+target_compile_features   (cohere_v2 PUBLIC cxx_std_17)
+set_target_properties(cohere_v2 PROPERTIES POSITION_INDEPENDENT_CODE ON)
+target_link_libraries     (cohere_v2 PUBLIC ggml ggml-base Threads::Threads crispasr-core ctc-align)
+if(NOT MSVC)
+    target_compile_options(cohere_v2 PRIVATE -O3)
+endif()
+
+# ---------------------------------------------------------------------------
 # X-ASR — icefall streaming Zipformer2 transducer (#436)
 # ---------------------------------------------------------------------------
 add_library(xasr STATIC
@@ -1772,6 +1794,18 @@ target_compile_features   (moss_transcribe PUBLIC cxx_std_17)
 target_link_libraries     (moss_transcribe PUBLIC crispasr-core ggml ggml-base crispasr_link_ggml_cpu)
 if(NOT MSVC)
     target_compile_options(moss_transcribe PRIVATE -O3)
+endif()
+
+# ---------------------------------------------------------------------------
+# jais_asr — IFM/Jais-ASR (Qwen3-Omni audio encoder + K2-Horizon 3.7B LLM, #614)
+# ---------------------------------------------------------------------------
+add_library(jais_asr STATIC jais_asr.h jais_asr.cpp)
+set_target_properties(jais_asr PROPERTIES POSITION_INDEPENDENT_CODE ON)
+target_include_directories(jais_asr PUBLIC .)
+target_compile_features   (jais_asr PUBLIC cxx_std_17)
+target_link_libraries     (jais_asr PUBLIC crispasr-core ggml ggml-base crispasr_link_ggml_cpu)
+if(NOT MSVC)
+    target_compile_options(jais_asr PRIVATE -O3)
 endif()
 
 # ---------------------------------------------------------------------------
@@ -2589,6 +2623,10 @@ if(APPLE)
     endif()
     target_link_libraries(firered-vad PUBLIC ${ACCELERATE_LIB})
     target_compile_definitions(firered-vad PRIVATE HAVE_ACCELERATE ACCELERATE_NEW_LAPACK)
+else()
+    # cpu_linear() takes the cblas_sgemm path under HAVE_BLAS; without it the
+    # DFSMN layers run a scalar loop, ~8x slower on long audio.
+    target_link_libraries(firered-vad PRIVATE crispasr-cpu-blas)
 endif()
 
 # marblenet-vad — NVIDIA MarbleNet VAD (1D separable CNN, 91.5K params)
@@ -2991,6 +3029,17 @@ if (CRISPASR_BUILD_MINI_BSR_PROBE)
     set_target_properties(mini-bs-roformer-validation PROPERTIES WINDOWS_EXPORT_ALL_SYMBOLS ON)
 endif()
 
+# mt-sidon — SaruLab MT-Sidon multi-speaker separation (#675)
+# Graphs live in sidon, speaker activities come from nemotron3-diar.
+add_library(mt-sidon STATIC mt_sidon.h mt_sidon.cpp)
+set_target_properties(mt-sidon PROPERTIES POSITION_INDEPENDENT_CODE ON)
+target_include_directories(mt-sidon PUBLIC .)
+target_compile_features(mt-sidon PUBLIC cxx_std_17)
+target_link_libraries(mt-sidon PUBLIC sidon nemotron3-diar crispasr-core ggml ggml-base crispasr_link_ggml_cpu)
+if (NOT MSVC)
+    target_compile_options(mt-sidon PRIVATE -O3)
+endif()
+
 # voice-isolator — Inworld Voice Isolator v1 (48 kHz voice isolation, #602)
 # Band-split dual-path attention + Mamba (ggml ssm_conv/ssm_scan) graphs.
 add_library(voice-isolator STATIC voice_isolator.h voice_isolator.cpp)
@@ -3092,6 +3141,9 @@ if (TARGET xasr)
 endif()
 if (TARGET dolphin)
     target_link_libraries(crispasr-lib PUBLIC dolphin)
+endif()
+if (TARGET cohere_v2)
+    target_link_libraries(crispasr-lib PUBLIC cohere_v2)
 endif()
 if (TARGET wespeaker)
     target_link_libraries(crispasr-lib PUBLIC wespeaker)
@@ -3262,6 +3314,9 @@ if (TARGET hojo_asr)
 endif()
 if (TARGET moss_transcribe)
     target_link_libraries(crispasr-lib PUBLIC moss_transcribe)
+endif()
+if (TARGET jais_asr)
+    target_link_libraries(crispasr-lib PUBLIC jais_asr)
 endif()
 if (TARGET moss_transcribe_diarize)
     target_link_libraries(crispasr-lib PUBLIC moss_transcribe_diarize)
@@ -3484,6 +3539,9 @@ if (TARGET mel-band-roformer)
 endif()
 if (TARGET mini-bs-roformer)
     target_link_libraries(crispasr-lib PUBLIC mini-bs-roformer)
+endif()
+if (TARGET mt-sidon)
+    target_link_libraries(crispasr-lib PUBLIC mt-sidon)
 endif()
 if (TARGET voice-isolator)
     target_link_libraries(crispasr-lib PUBLIC voice-isolator)

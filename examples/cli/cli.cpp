@@ -14,6 +14,7 @@
 #include "crispasr_cache.h"            // crispasr_cache::ensure_cached_file (for --hf-repo, #128)
 #include "core/asr_sensitivity.h"      // --sensitivity presets (PLAN.md §W7)
 #include "core/parakeet_gguf.h"
+#include "core/cli_gpu_pref.h"
 #include "core/ggml_cpu_backend.h" // CPU-backend probe — fail fast when no module loads (#405)
 #include "core/gpu_backend_pref.h" // crispasr_set_gpu_backend_pref (#214)
 #include "core/win_compat.h"       // setenv/unsetenv shims for MSVC
@@ -26,6 +27,8 @@
 
 #include <cmath>
 #include <algorithm>
+#include <cerrno>
+#include <climits>
 #include <fstream>
 #include <cstdio>
 #include <cstdlib>
@@ -270,6 +273,8 @@ static bool whisper_params_parse_arg_general(int argc, char** argv, int& i, whis
         params.translate = true;
     } else if (arg == "-di" || arg == "--diarize") {
         params.diarize = true;
+    } else if (arg == "--no-speaker-labels") {
+        params.no_speaker_labels = true;
     } else if (arg == "-tdrz" || arg == "--tinydiarize") {
         params.tinydiarize = true;
     } else if (arg == "-sow" || arg == "--split-on-word") {
@@ -355,6 +360,20 @@ static bool whisper_params_parse_arg_output(int argc, char** argv, int& i, whisp
 #undef ARGV_NEXT
 }
 
+// #663: Whisper indexes the visible devices for both weights and execution.
+// Filtering that list again here would renumber the selected GPU to zero.
+static int parse_gpu_device(const char* value) {
+    char* end = nullptr;
+    errno = 0;
+    const long index = std::strtol(value, &end, 10);
+    if (errno == ERANGE || end == value || *end || index < 0 || index > INT_MAX) {
+        fprintf(stderr, "crispasr: expected a nonnegative GPU device index, got '%s'\n", value);
+        exit(2);
+    }
+    crispasr_pin_gpu_device((int)index);
+    return (int)index;
+}
+
 static bool whisper_params_parse_arg_backend_vad(int argc, char** argv, int& i, whisper_params& params) {
     std::string arg = argv[i];
 #define ARGV_NEXT (((i + 1) < argc) ? argv[++i] : requires_value_error(arg))
@@ -388,22 +407,11 @@ static bool whisper_params_parse_arg_backend_vad(int argc, char** argv, int& i, 
     } else if (arg == "-ls" || arg == "--log-score") {
         params.log_score = true;
     } else if (arg == "-dev" || arg == "--device") {
-        params.gpu_device = std::stoi(ARGV_NEXT);
-        {
-            char buf[16];
-            std::snprintf(buf, sizeof(buf), "%d", params.gpu_device);
-#if defined(_WIN32)
-            if (!std::getenv("GGML_VK_VISIBLE_DEVICES"))
-                _putenv_s("GGML_VK_VISIBLE_DEVICES", buf);
-            if (!std::getenv("CUDA_VISIBLE_DEVICES"))
-                _putenv_s("CUDA_VISIBLE_DEVICES", buf);
-#else
-            setenv("GGML_VK_VISIBLE_DEVICES", buf, 0);
-            setenv("CUDA_VISIBLE_DEVICES", buf, 0);
-#endif
-        }
+        params.gpu_device = parse_gpu_device(ARGV_NEXT);
     } else if (arg == "--gpu-backend") {
         params.gpu_backend = ARGV_NEXT;
+        if (params.gpu_backend.size() == 4 && ci_starts_with(params.gpu_backend.c_str(), "auto"))
+            params.gpu_backend.clear();
     } else if (arg == "--backend") {
         params.backend = ARGV_NEXT;
     } else if (arg == "-sl" || arg == "--source-lang") {
@@ -412,6 +420,8 @@ static bool whisper_params_parse_arg_backend_vad(int argc, char** argv, int& i, 
         params.target_lang = whisper_param_turn_lowercase(ARGV_NEXT);
     } else if (arg == "--no-punctuation") {
         params.punctuation = false;
+    } else if (arg == "--transcript-mode") {
+        params.transcript_mode = ARGV_NEXT;
     } else if (arg == "--punc-model") {
         params.punc_model = ARGV_NEXT;
     } else if (arg == "--truecase-model") {
@@ -566,6 +576,8 @@ static bool whisper_params_parse_arg_backend_vad(int argc, char** argv, int& i, 
         // >0 pins the speaker count for --diarize-method foxnose, skipping
         // automatic estimation entirely.
         params.diarize_num_speakers = std::stoi(ARGV_NEXT);
+    } else if (arg == "--mtsidon-batch-speakers") {
+        params.mtsidon_batch_speakers = true;
     } else if (arg == "--cache-dir") {
         params.cache_dir = ARGV_NEXT;
     } else if (arg == "--alt") {
@@ -660,6 +672,8 @@ static bool whisper_params_parse_arg_streaming_tts(int argc, char** argv, int& i
             params.tts_speed = 1.0f;
         if (params.tts_speed > 4.0f)
             params.tts_speed = 4.0f;
+    } else if (arg == "--tts-pitch-shift") {
+        params.tts_pitch_shift = std::stof(ARGV_NEXT);
     } else if (arg == "--tts-duration") {
         // Exact target duration in seconds (omnivoice; upstream `duration` parity).
         params.tts_duration = std::stof(ARGV_NEXT);
@@ -1026,7 +1040,7 @@ static bool whisper_params_parse_arg_translate(int argc, char** argv, int& i, wh
 
 static bool whisper_params_parse(int argc, char** argv, whisper_params& params) {
     if (const char* env_device = std::getenv("CRISPASR_ARG_DEVICE")) {
-        params.gpu_device = std::stoi(env_device);
+        params.gpu_device = parse_gpu_device(env_device);
     }
 
     for (int i = 1; i < argc; i++) {
@@ -1152,6 +1166,10 @@ static void whisper_print_usage(int /*argc*/, char** argv, const whisper_params&
             params.translate ? "true" : "false");
     fprintf(out, "  -di,       --diarize              [%-7s] stereo audio diarization\n",
             params.diarize ? "true" : "false");
+    fprintf(out,
+            "            --no-speaker-labels    [%-7s] diarize, but keep \"(speaker N)\" out of txt/srt/vtt/lrc text "
+            "(JSON keeps it)\n",
+            params.no_speaker_labels ? "true" : "false");
     fprintf(out, "  -tdrz,     --tinydiarize          [%-7s] enable tinydiarize (requires a tdrz model)\n",
             params.tinydiarize ? "true" : "false");
     fprintf(out, "  -nf,       --no-fallback          [%-7s] do not use temperature fallback while decoding\n",
@@ -1209,7 +1227,8 @@ static void whisper_print_usage(int /*argc*/, char** argv, const whisper_params&
     fprintf(out, "  -ls,       --log-score            [%-7s] log best decoder scores of tokens\n",
             params.log_score ? "true" : "false");
     fprintf(out, "  -ng,       --no-gpu               [%-7s] disable GPU\n", params.use_gpu ? "false" : "true");
-    fprintf(out, "  -dev N,    --device N             [%-7d] GPU device ID (default: 0)\n", params.gpu_device);
+    fprintf(out, "  -dev N,    --device N             [%-7d] visible GPU index within the selected backend\n",
+            params.gpu_device);
     fprintf(
         out,
         "  --gpu-backend NAME                [%-7s] force GPU backend: cuda|vulkan|metal|cann|cpu (default: auto)\n",
@@ -1245,6 +1264,8 @@ static void whisper_print_usage(int /*argc*/, char** argv, const whisper_params&
     fprintf(out, "                                              language to speak, overrides -l)\n");
     fprintf(out, "             --no-punctuation       [%-7s] disable punctuation (canary, cohere)\n",
             params.punctuation ? "false" : "true");
+    fprintf(out, "             --transcript-mode MODE [%-7s] cohere_v2: verbatim (keeps fillers) or clean\n",
+            params.transcript_mode.empty() ? "verbatim" : params.transcript_mode.c_str());
     fprintf(out, "             --punc-model FNAME     [%-7s] punctuation GGUF: auto|firered|fullstop|punctuate-all\n",
             params.punc_model.c_str());
     fprintf(out, "             --truecase-model FNAME [%-7s] truecaser: auto (de) or path to .bin\n",
@@ -1618,6 +1639,10 @@ static void whisper_print_usage(int /*argc*/, char** argv, const whisper_params&
     fprintf(out, "             --separate-model PATH    server: enable POST /v1/audio/separation backed by "
                  "this GGUF (htdemucs or mel-band-roformer; independent of --model)\n");
     fprintf(out,
+            "             --mtsidon-batch-speakers [%-7s] MT-Sidon: restore all speakers in one batched "
+            "pass (faster, K x activation VRAM; env CRISPASR_MTSIDON_BATCH_SPEAKERS=1)\n",
+            params.mtsidon_batch_speakers ? "on" : "off");
+    fprintf(out,
             "             --tts-steps N            [%-7d] diffusion/ODE steps (vibevoice 10-20; irodori 40; "
             "chatterbox/f5/tada)\n",
             params.tts_steps);
@@ -1647,6 +1672,8 @@ static void whisper_print_usage(int /*argc*/, char** argv, const whisper_params&
         "             --tts-speed X            [%-7.2f] speaking-rate multiplier (kokoro/omnivoice/f5/piper/melotts/"
         "fastpitch): >1 faster/shorter, <1 slower/longer\n",
         params.tts_speed);
+    fprintf(out, "             --tts-pitch-shift HZ     [%-7.1f] add HZ to the predicted pitch (fastpitch)\n",
+            params.tts_pitch_shift);
     fprintf(out,
             "             --tts-duration X         [%-7s] EXACT target duration in seconds (omnivoice): wins over the "
             "text/rate estimate; 0 = estimate\n",
@@ -1713,7 +1740,7 @@ static void whisper_print_usage(int /*argc*/, char** argv, const whisper_params&
             params.require_word_timestamps ? "true" : "false", params.require_punctuation ? "true" : "false");
     fprintf(out,
             "             --separate                  [%-7s] source separation task; writes <input>_<stem>.wav "
-            "(mel-band-roformer / htdemucs, arch auto-detected)\n",
+            "(mel-band-roformer / htdemucs / mtsidon for one track per speaker, arch auto-detected)\n",
             params.separate ? "true" : "false");
     fprintf(out, "             --stems LIST                [%-7s] comma-separated stems to write (default all)\n",
             params.stems.empty() ? "all" : params.stems.c_str());
@@ -1844,6 +1871,8 @@ static void whisper_print_segment_callback(struct whisper_context* ctx, struct w
         if (params.diarize && pcmf32s.size() == 2) {
             speaker = estimate_diarization_speaker(pcmf32s, t0, t1);
         }
+        if (params.no_speaker_labels)
+            speaker.clear();
 
         if (params.print_colors) {
             for (int j = 0; j < whisper_full_n_tokens(ctx, i); ++j) {
@@ -1959,6 +1988,8 @@ static void output_txt(const std::vector<crispasr_segment>& segs, std::ofstream&
             const int64_t t1 = segs[i].t1;
             speaker = estimate_diarization_speaker(pcmf32s, t0, t1);
         }
+        if (params.no_speaker_labels)
+            speaker.clear();
 
         fout << speaker << text << "\n";
     }
@@ -2012,6 +2043,8 @@ static void output_srt(const std::vector<crispasr_segment>& segs, std::ofstream&
         if (speaker.empty() && params.diarize && pcmf32s.size() == 2) {
             speaker = estimate_diarization_speaker(pcmf32s, t0, t1);
         }
+        if (params.no_speaker_labels)
+            speaker.clear();
 
         fout << i + 1 + params.offset_n << "\n";
         fout << to_timestamp(t0, true) << " --> " << to_timestamp(t1, true) << "\n";
@@ -2582,6 +2615,7 @@ int main(int argc, char** argv) {
         whisper_print_usage(argc, argv, params, stderr);
         return 1;
     }
+    crispasr_output_set_speaker_labels(!params.no_speaker_labels);
     if (!params.ultra_head.empty() && !params.align_only) {
         fprintf(stderr, "crispasr: --ultra-head requires --align-only\n");
         return 1;
@@ -2678,11 +2712,12 @@ int main(int argc, char** argv) {
         // previously fell through to ggml_backend_init_best() — i.e. the
         // statically-linked Metal backend, which load_all-skipping alone
         // never prevented.
-        if (!params.gpu_backend.empty()) {
+        // Some backends link into the executable, while Whisper may live in
+        // a separate DLL. Give both the same filter and visible index (#663).
+        const int pin = crispasr_gpu_pref::cli_device();
+        if (!params.gpu_backend.empty() || pin >= 0) {
             crispasr_set_gpu_backend_pref(params.gpu_backend.c_str());
-            if (ci_starts_with(params.gpu_backend.c_str(), "cann")) {
-                crispasr_set_gpu_device_pref(params.gpu_device);
-            }
+            crispasr_apply_cli_gpu_pref(params.gpu_backend.c_str(), pin);
         }
     }
 
@@ -3190,7 +3225,7 @@ int main(int argc, char** argv) {
             wparams.suppress_nst = params.suppress_nst;
 
             // Resolve `--vad` without `--vad-model` to the canonical
-            // ggml-silero-v6.2.0.bin in the cache, downloading on first
+            // ggml-silero-v6.3.0.bin in the cache, downloading on first
             // use — matches the auto-cache UX of every non-whisper
             // backend (#33). Path must outlive whisper_full(); kept on
             // this stack frame.

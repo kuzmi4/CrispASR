@@ -69,4 +69,4 @@ and rewrites *only* the marker line below — the prose above is
 maintained here by hand and does not auto-update, so a codec added
 upstream will not be described until this file is edited.
 
-Synced at upstream commit: `7b458cff0fc9c397f671c422db4770c72fc22f5c` (perf(mp3): decode ~17x faster — tables instead of libm in the inner loops).
+Synced at upstream commit: `b4b3f45fcb92955b80d3b0b184822538ca99775f` (Merge pull request #7 from CrispStrobe/feat/optional-aac).

@@ -470,9 +470,20 @@ std::vector<float> compute(const float* samples, int n_samples, const float* win
     }
     case Normalization::GlobalClipMax: {
         float mx = -1e30f;
-        for (size_t i = 0; i < mel_tn.size(); i++)
-            if (mel_tn[i] > mx)
-                mx = mel_tn[i];
+        if (p.clip_percentile > 0.0f && p.clip_percentile < 100.0f) {
+            // Linear interpolation between the closest ranks, as numpy.percentile.
+            std::vector<float> v(mel_tn.begin(), mel_tn.begin() + (size_t)T * nmels);
+            const double pos = (double)p.clip_percentile / 100.0 * (double)(v.size() - 1);
+            const size_t lo = (size_t)pos;
+            std::nth_element(v.begin(), v.begin() + lo, v.end());
+            mx = v[lo];
+            if (lo + 1 < v.size())
+                mx += (float)(pos - (double)lo) * (*std::min_element(v.begin() + lo + 1, v.end()) - v[lo]);
+        } else {
+            for (size_t i = 0; i < mel_tn.size(); i++)
+                if (mel_tn[i] > mx)
+                    mx = mel_tn[i];
+        }
         const float floor_v = mx - 8.0f;
         for (size_t i = 0; i < mel_tn.size(); i++) {
             float v = mel_tn[i];
@@ -635,6 +646,24 @@ std::vector<float> build_slaney_fb(int sr, int n_fft, int n_mels, float fmin, fl
         }
     }
     return fb;
+}
+
+int restore_rounded_frontend(std::vector<float>& window, std::vector<float>& mel_fb, int sr, int n_fft, int n_mels) {
+    // bf16 keeps 8 significant bits: rounded to nearest, at most 2^-8 relative. The margin covers our own float32 error.
+    auto restore = [](std::vector<float>& have, const std::vector<float>& exact) {
+        if (have.empty() || have.size() != exact.size())
+            return 0;
+        const float peak = *std::max_element(exact.begin(), exact.end());
+        for (size_t i = 0; i < have.size(); i++)
+            if (!(std::fabs(have[i] - exact[i]) <= exact[i] / 250.0f + 1e-5f * peak))
+                return 0;
+        have = exact;
+        return 1;
+    };
+    std::vector<float> hann(window.size());
+    for (size_t i = 0; i < hann.size() && hann.size() > 1; i++)
+        hann[i] = (float)(0.5 - 0.5 * std::cos(2.0 * 3.14159265358979323846 * (double)i / (double)(hann.size() - 1)));
+    return restore(window, hann) + restore(mel_fb, build_slaney_fb(sr, n_fft, n_mels, 0.0f, (float)sr * 0.5f));
 }
 
 } // namespace core_mel

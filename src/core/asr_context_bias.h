@@ -35,8 +35,10 @@ namespace core_context_bias {
 struct TrieNode {
     std::unordered_map<int32_t, int> children; // token_id → child node index
     int fail = 0;                              // failure link (index into nodes[])
-    float boost = 0.0f;                        // accumulated boost at this node (>0 if a hotword ends here)
+    float boost = 0.0f;                        // CTC endpoint boost including suffix matches
+    float own_boost = 0.0f;                    // endpoint boost for just this token sequence
     int depth = 0;                             // number of tokens from root to this node
+    bool weak_start = false;                   // a hotword's first token that apply_bias_ar gives no start boost
 };
 
 // UTF-8 → code points with the case folded for ASCII Latin and Cyrillic (Ё → ё,
@@ -156,7 +158,8 @@ struct Trie {
                 cur = it->second;
             }
         }
-        nodes[cur].boost += boost; // accumulate if duplicate
+        nodes[cur].own_boost += boost; // accumulate if duplicate
+        nodes[cur].boost = nodes[cur].own_boost;
     }
 
     // Build Aho-Corasick failure links. Must be called after all inserts
@@ -178,7 +181,7 @@ struct Trie {
                 auto it = nodes[f].children.find(tid);
                 nodes[v].fail = (it != nodes[f].children.end() && it->second != v) ? it->second : 0;
                 // Propagate boost from suffix matches
-                nodes[v].boost += nodes[nodes[v].fail].boost;
+                nodes[v].boost = nodes[v].own_boost + nodes[nodes[v].fail].boost;
                 q.push(v);
             }
         }
@@ -354,14 +357,43 @@ inline void apply_bias(const Trie& trie, const MatchState& st, float* logits, in
     for (int cur = st.node; cur != 0; cur = trie.nodes[cur].fail) {
         for (const auto& [tid, child_idx] : trie.nodes[cur].children) {
             if (tid >= 0 && tid < n_vocab) {
-                // Boost = default_boost (for prefix continuation) + any
-                // endpoint boost if a hotword completes at the child
+                // Boost = default_boost (for prefix continuation) + the endpoint boost of
+                // this child alone: the loop already visits suffix matches itself, and the
+                // aggregate `boost` would count them a second time.
                 float b = default_boost;
-                if (trie.nodes[child_idx].boost > 0.0f)
-                    b += trie.nodes[child_idx].boost;
+                if (trie.nodes[child_idx].own_boost > 0.0f)
+                    b += trie.nodes[child_idx].own_boost;
                 logits[tid] += b;
             }
         }
+    }
+}
+
+// The autoregressive variant (cohere_v2's greedy decoding): `start_boost` on
+// the tokens that start a hotword (children of the root), `continue_boost` on
+// the tokens that continue one already started (children of any deeper node
+// on the current state's failure chain), plus the child's own endpoint boost
+// (`word^weight`). A token reachable from several nodes on the chain gets each
+// bonus. apply_bias's single bonus for every step measured worse for an
+// autoregressive decoder: too small and a started hotword is abandoned, too
+// large and the decoder loops on the first token of one. A first token marked
+// `weak_start` gets no start boost (only its endpoint boost); the decoder can
+// still write it on its own, and the continue boost takes over from there.
+inline void apply_bias_ar(const Trie& trie, const MatchState& st, float* logits, int n_vocab, float start_boost,
+                          float continue_boost) {
+    if (trie.empty())
+        return;
+    for (int cur = st.node;; cur = trie.nodes[cur].fail) {
+        for (const auto& [tid, child_idx] : trie.nodes[cur].children) {
+            if (tid < 0 || tid >= n_vocab)
+                continue;
+            const TrieNode& child = trie.nodes[child_idx];
+            const float b = cur != 0 ? continue_boost : child.weak_start ? 0.0f : start_boost;
+            // This loop visits suffix matches itself. The CTC aggregate would count them again.
+            logits[tid] += b + child.own_boost;
+        }
+        if (cur == 0)
+            break;
     }
 }
 

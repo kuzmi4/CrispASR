@@ -245,6 +245,11 @@ struct voxtral_context {
     // on this model's geometry — see core/step_graph_cache.h on why the
     // bucket width is not portable between backends.
     core_step_cache::Cache step_cache;
+
+    // CRISPASR_VOXTRAL_VIEW_KV (default on Metal and Apple CPU): decoder self-attention with native GQA, the strided
+    // K/V cache views going straight into flash_attn_ext. Off, every step repeats each KV head n_q/n_kv times and
+    // copies every layer's whole cache history, so a step grows with everything decoded before it.
+    bool view_kv = false;
 };
 
 // ===========================================================================
@@ -550,6 +555,14 @@ extern "C" float* voxtral_compute_mel(voxtral_context* ctx, const float* samples
     p.center_pad = true;
     p.drop_last_frame = true; // Whisper convention
     p.pad_to_T = T_out;
+    if (const char* e = crispasr_env::get("CRISPASR_VOXTRAL_MEL_CLIP_PERCENTILE")) {
+        char* end = nullptr;
+        const float pct = std::strtof(e, &end);
+        if (end != e && *end == '\0' && pct > 0.0f && pct < 100.0f)
+            p.clip_percentile = pct;
+        else
+            fprintf(stderr, "voxtral: ignoring CRISPASR_VOXTRAL_MEL_CLIP_PERCENTILE='%s' (want 0 < p < 100)\n", e);
+    }
 
     int T_ret = 0;
     auto mel =
@@ -846,6 +859,7 @@ extern "C" voxtral_context* voxtral_init_from_file(const char* path, voxtral_con
     if (core_cpu_backend::is_cpu(ctx->backend)) {
         core_cpu_backend::set_n_threads(ctx->backend, ctx->n_threads);
     }
+    ctx->view_kv = core_attn::view_kv_enabled(ctx->backend, "CRISPASR_VOXTRAL_VIEW_KV");
 
     if (!voxtral_load_model(ctx->model, ctx->vocab, path, ctx->backend, ctx->backend_cpu)) {
         voxtral_free(ctx); // frees the backends this ctx already owns
@@ -937,11 +951,24 @@ extern "C" voxtral_context* voxtral_init_from_file(const char* path, voxtral_con
     if (params.verbosity >= 1) {
         fprintf(stderr,
                 "voxtral: loaded %s  (audio %u layers, llm %u layers, vocab %u, "
-                "tekken %d specials + %d BPE)\n",
+                "tekken %d specials + %d BPE, view_kv=%d)\n",
                 path, ctx->model.hparams.audio_n_layers, ctx->model.hparams.llm_n_layers,
-                ctx->model.hparams.llm_vocab_size, ctx->vocab.n_specials, ctx->vocab.n_vocab);
+                ctx->model.hparams.llm_vocab_size, ctx->vocab.n_specials, ctx->vocab.n_vocab, ctx->view_kv);
     }
     return ctx;
+}
+
+// Frees the KV cache and leaves the context with none, so the next
+// voxtral_kv_init allocates afresh.
+static void voxtral_kv_release(voxtral_context* ctx) {
+    if (ctx->kv_buf)
+        ggml_backend_buffer_free(ctx->kv_buf);
+    if (ctx->kv_ctx)
+        ggml_free(ctx->kv_ctx);
+    ctx->kv_buf = nullptr;
+    ctx->kv_ctx = nullptr;
+    ctx->kv_k = ctx->kv_v = nullptr;
+    ctx->kv_max_ctx = 0;
 }
 
 extern "C" void voxtral_free(voxtral_context* ctx) {
@@ -957,10 +984,7 @@ extern "C" void voxtral_free(voxtral_context* ctx) {
         ggml_free(ctx->cached_enc_ctx);
     if (ctx->sched)
         ggml_backend_sched_free(ctx->sched);
-    if (ctx->kv_buf)
-        ggml_backend_buffer_free(ctx->kv_buf);
-    if (ctx->kv_ctx)
-        ggml_free(ctx->kv_ctx);
+    voxtral_kv_release(ctx);
     if (ctx->fused_buf)
         ggml_backend_buffer_free(ctx->fused_buf);
     if (ctx->fused_ctx)
@@ -1061,7 +1085,7 @@ static ggml_cgraph* voxtral_build_graph_llm_kv(voxtral_context* ctx, int n_past,
 
     ggml_tensor* cur = embeds;
 
-    const core_attn::KvSelfAttnParams kvp = {
+    core_attn::KvSelfAttnParams kvp = {
         /*n_heads*/ n_q,
         /*n_kv_heads*/ n_kv,
         /*head_dim*/ hd,
@@ -1072,8 +1096,9 @@ static ggml_cgraph* voxtral_build_graph_llm_kv(voxtral_context* ctx, int n_past,
         /*rope_beta_slow*/ 1.0f,
         /*attn_scale*/ attn_scale,
         /*qk_norm_eps*/ 0.0f, // voxtral has no Q/K norm
-        /*gqa_mode*/ core_attn::GQA_MANUAL_CONT,
+        /*gqa_mode*/ ctx->view_kv ? core_attn::GQA_NATIVE : core_attn::GQA_MANUAL_CONT,
     };
+    kvp.fa_view_kv = ctx->view_kv;
 
     for (uint32_t il = 0; il < hp.llm_n_layers; il++) {
         const auto& b = m.llm.blocks[il];
@@ -1138,11 +1163,15 @@ static ggml_cgraph* voxtral_build_graph_embed(voxtral_context* ctx, int n_tokens
 extern "C" bool voxtral_kv_init(voxtral_context* ctx, int max_ctx) {
     if (!ctx || max_ctx <= 0)
         return false;
-    if (ctx->kv_k)
+    // Keep a cache that is large enough; regrow a smaller one, as funasr and
+    // mimo_asr do. A session that first transcribes a short clip and then a
+    // long one would otherwise decode past the end of the first cache.
+    if (ctx->kv_k && ctx->kv_max_ctx >= max_ctx)
         return true;
     // Cached step graphs hold views into kv_k/kv_v; drop them before the
-    // buffers below are (re)allocated.
+    // buffers are freed and reallocated.
     ctx->step_cache.clear();
+    voxtral_kv_release(ctx);
     // Opt-in until measured on voxtral's geometry. core/step_graph_cache.h
     // explains why the funasr-measured width of 16 is not transferable.
     ctx->step_cache.enabled = false;
@@ -1174,6 +1203,7 @@ extern "C" bool voxtral_kv_init(voxtral_context* ctx, int max_ctx) {
     ctx->kv_buf = ggml_backend_alloc_buffer(kv_backend, kb + vb);
     if (!ctx->kv_buf) {
         fprintf(stderr, "voxtral: kv alloc failed\n");
+        voxtral_kv_release(ctx); // no half-built cache for the next call to reuse
         return false;
     }
     char* base = (char*)ggml_backend_buffer_get_base(ctx->kv_buf);

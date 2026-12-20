@@ -51,9 +51,11 @@
 #include "common-crispasr.h"    // read_audio_data
 #include "core/separation_io.h" // §381: separation result view + stem-to-WAV
 #include "core/gguf_loader.h"   // §381: arch detection for --separate-model
+#include "gigaam.h"             // per-request language check of Multilingual-v2
 #include "htdemucs.h"           // §381: htdemucs separation backend
 #include "mel_band_roformer.h"  // §381: mel-band-roformer separation backend
 #include "mini_bs_roformer.h"
+#include "mt_sidon.h"
 #include "voice_isolator.h"
 #include "scnet.h"
 #include "crispasr_chat.h"             // /v1/chat/completions
@@ -98,6 +100,7 @@
 #include <deque>
 #include <fstream>
 #include <memory>
+#include <functional>
 #include <mutex>
 #include <sstream>
 #include <stdexcept>
@@ -405,9 +408,23 @@ static bool form_bool(const httplib::Request& req, const std::string& key, bool 
 // backend the server loaded); monolingual backends reject any other language
 // outright, compared through whisper_lang_id() so "german" is caught like
 // "de". Returns an error message, empty when the request is satisfiable.
-static std::string validate_request_language(const std::string& backend, const std::string& lang) {
+//
+// GigaAM-Multilingual-v2 has its own language list and takes `ru-en` style
+// mixtures, so it is checked against the list in its GGUF first, keyed on the
+// backend that was actually loaded (`loaded`; `backend` is what --backend
+// said, empty when it was auto-detected). v3 / v4 have no list and fall
+// through unchanged.
+static std::string validate_request_language(const std::string& backend, const std::string& loaded,
+                                             const std::string& model, const std::string& lang) {
     if (lang.empty() || lang == "auto")
         return "";
+    if (loaded == "gigaam") {
+        const int ok = gigaam_check_language_file(model.c_str(), lang.c_str());
+        if (ok == 0)
+            return "language '" + lang + "' is not one of this GigaAM model's languages";
+        if (ok == 1)
+            return "";
+    }
     const bool is_whisper = backend.empty() || backend == "whisper";
     if (is_whisper && whisper_lang_id(lang.c_str()) == -1)
         return "unknown language '" + lang + "'";
@@ -558,9 +575,20 @@ static transcription_result do_transcribe(const form_part& audio_file, CrispasrB
                                           fireredpunc_context* punc_ctx = nullptr, pcs_context* pcs_ctx = nullptr,
                                           truecaser_context* tc_ctx = nullptr,
                                           truecaser_crf_context* tc_crf_ctx = nullptr,
-                                          truecaser_lstm_context* tc_lstm_ctx = nullptr) {
+                                          truecaser_lstm_context* tc_lstm_ctx = nullptr,
+                                          const std::function<bool()>& client_gone = {}) {
     transcription_result result;
     result.language = rp.language;
+    // #615: stop when the client has disconnected. Checked after the model
+    // lock, before every long-form slice and before the diarization pass, so a
+    // cancelled long file frees its worker within one slice.
+    auto cancelled = [&](const char* where) {
+        if (!client_gone || !client_gone())
+            return false;
+        fprintf(stderr, "crispasr-server: client disconnected, stopping transcription (%s)\n", where);
+        result.error = "cancelled: client disconnected";
+        return true;
+    };
 
     if (rp.verbose)
         fprintf(stderr, "crispasr-server: processing '%s' (%zu bytes)\n", log_sanitize(audio_file.filename).c_str(),
@@ -592,6 +620,10 @@ static transcription_result do_transcribe(const form_part& audio_file, CrispasrB
     // punctuation model that the server never loaded is a hard error (the
     // server loads punc at startup, so this catches "required but absent").
     const crispasr_strict_reqs strict = crispasr_compute_strict_reqs(rp);
+    if (std::strcmp(backend->name(), "cohere_v2") == 0) {
+        // Its native word times also set segment bounds used by diarization.
+        rp.no_timestamps = !need_timestamps && !strict.words && !rp.diarize && rp.diarize_embedder.empty();
+    }
     bool aligner_load_failed = false; // #311: OR-accumulated across forced-aligner calls
     if (strict.punc && !punc_ctx && !pcs_ctx) {
         result.error = "punctuation required (require_punctuation/strict_pipeline) but the server has no punctuation "
@@ -773,6 +805,8 @@ static transcription_result do_transcribe(const form_part& audio_file, CrispasrB
 
     {
         std::lock_guard<std::mutex> lock(model_mutex);
+        if (cancelled("before start"))
+            return result;
         progress_scope _progress; // #408: GET /progress reports this job now
         auto t0 = std::chrono::steady_clock::now();
 
@@ -838,6 +872,8 @@ static transcription_result do_transcribe(const form_part& audio_file, CrispasrB
 
         for (size_t i = 0; i < slices.size(); ++i) {
             const auto& sl = slices[i];
+            if (cancelled("between slices"))
+                return result;
             // #408: claim the chunk when it STARTS — (i+1) here would read 100
             // while the last chunk is still transcribing.
             g_server_progress = (int)(i * 100 / slices.size());
@@ -924,6 +960,8 @@ static transcription_result do_transcribe(const form_part& audio_file, CrispasrB
         // Diarization post-step (#143): assign speaker labels to segments.
         // Mirrors the CLI path in crispasr_run.cpp:732-743.
         if (!tiron_handled && rp.diarize && !result.segs.empty()) {
+            if (cancelled("before diarization"))
+                return result;
             // #261: diarization (pyannote-seg / sherpa / embedding) runs on the
             // CPU ggml backend. Breadcrumb the stage for the fatal-signal
             // handler, and wrap the whole step so a throwing failure (e.g.
@@ -1597,18 +1635,18 @@ int crispasr_run_server(whisper_params& params, const std::string& host, int por
     // workers run without contending. Everything else stays on the primary
     // backend + model_mutex (serialized, unchanged). asr_pool is null unless
     // CRISPASR_SERVER_WORKERS>1.
-    auto dispatch_transcribe = [&](const form_part& audio_file, const whisper_params& rp,
-                                   bool need_ts) -> transcription_result {
+    auto dispatch_transcribe = [&](const form_part& audio_file, const whisper_params& rp, bool need_ts,
+                                   const std::function<bool()>& client_gone = {}) -> transcription_result {
         const bool lang_explicit = !rp.language.empty() && rp.language != "auto";
         const bool no_post = !punc_ctx && !pcs_ctx && !tc_ctx && !tc_crf_ctx && !tc_lstm_ctx;
         const bool pure_asr = lang_explicit && rp.aligner_model.empty() && no_post;
         if (asr_pool && pure_asr) {
             auto lease = asr_pool->acquire();
             return do_transcribe(audio_file, lease->backend.get(), lease->mtx, rp, need_ts, nullptr, nullptr, nullptr,
-                                 nullptr, nullptr);
+                                 nullptr, nullptr, client_gone);
         }
         return do_transcribe(audio_file, backend.get(), model_mutex, rp, need_ts, punc_ctx.get(), pcs_ctx.get(),
-                             tc_ctx.get(), tc_crf_ctx.get(), tc_lstm_ctx.get());
+                             tc_ctx.get(), tc_crf_ctx.get(), tc_lstm_ctx.get(), client_gone);
     };
 
     // -----------------------------------------------------------------------
@@ -1617,7 +1655,7 @@ int crispasr_run_server(whisper_params& params, const std::string& host, int por
     // mel-band-roformer), and holds it resident. A std::mutex serialises
     // concurrent requests. Mirrors the --chat-model precedent.
     // -----------------------------------------------------------------------
-    enum class SepArch { NONE, HTDEMUCS, MEL_BAND_ROFORMER, MINI_BS_ROFORMER, SCNET, VOICE_ISOLATOR };
+    enum class SepArch { NONE, HTDEMUCS, MEL_BAND_ROFORMER, MINI_BS_ROFORMER, SCNET, VOICE_ISOLATOR, MT_SIDON };
     struct SepCtx {
         SepArch arch = SepArch::NONE;
         htdemucs_context* htd_ctx = nullptr;
@@ -1625,6 +1663,7 @@ int crispasr_run_server(whisper_params& params, const std::string& host, int por
         mini_bs_roformer_context* mini_bsr_ctx = nullptr;
         scnet_context* scnet_ctx = nullptr;
         voice_isolator_context* vi_ctx = nullptr;
+        mt_sidon_context* mts_ctx = nullptr;
         std::mutex mtx;
         int sample_rate = 0;
 
@@ -1639,6 +1678,8 @@ int crispasr_run_server(whisper_params& params, const std::string& host, int por
                 return scnet_n_sources(scnet_ctx);
             if (arch == SepArch::VOICE_ISOLATOR && vi_ctx)
                 return voice_isolator_n_sources(vi_ctx);
+            if (arch == SepArch::MT_SIDON && mts_ctx) // an upper bound: the count depends on the recording
+                return mt_sidon_max_speakers(mts_ctx);
             return 0;
         }
         const char* source_name(int i) const {
@@ -1652,6 +1693,8 @@ int crispasr_run_server(whisper_params& params, const std::string& host, int por
                 return scnet_source_name(scnet_ctx, i);
             if (arch == SepArch::VOICE_ISOLATOR && vi_ctx)
                 return voice_isolator_source_name(vi_ctx, i);
+            if (arch == SepArch::MT_SIDON && mt_sidon_source_name(i))
+                return mt_sidon_source_name(i);
             return "";
         }
     };
@@ -1743,10 +1786,27 @@ int crispasr_run_server(whisper_params& params, const std::string& host, int por
             sep_ctx->sample_rate = voice_isolator_sample_rate(sep_ctx->vi_ctx);
             fprintf(stderr, "crispasr-server: separation model loaded — voice-isolator (%d Hz, %d stems, mono)\n",
                     sep_ctx->sample_rate, sep_ctx->n_sources());
+        } else if (sep_arch == "mtsidon") {
+            const std::string diarizer = crispasr_resolve_mt_sidon_diarizer(params, sep_resolved);
+            auto mp = mt_sidon_default_params();
+            mp.use_gpu = params.use_gpu;
+            mp.n_threads = params.n_threads;
+            mp.gpu_device = params.gpu_device;
+            mp.diarizer_path = diarizer.c_str();
+            mp.batch_speakers = params.mtsidon_batch_speakers;
+            sep_ctx->mts_ctx = mt_sidon_init_from_file(sep_resolved.c_str(), mp);
+            if (!sep_ctx->mts_ctx) {
+                fprintf(stderr, "crispasr-server: failed to load mtsidon from '%s'\n", sep_resolved.c_str());
+                return 1;
+            }
+            sep_ctx->arch = SepArch::MT_SIDON;
+            sep_ctx->sample_rate = mt_sidon_sample_rate(sep_ctx->mts_ctx);
+            fprintf(stderr, "crispasr-server: separation model loaded — mtsidon (%d Hz, one mono stem per speaker)\n",
+                    sep_ctx->sample_rate);
         } else {
             fprintf(stderr,
                     "crispasr-server: --separate-model: unsupported arch '%s' "
-                    "(expected htdemucs, mel-band-roformer, mini-bs-roformer, scnet or voice-isolator)\n",
+                    "(expected htdemucs, mel-band-roformer, mini-bs-roformer, scnet, voice-isolator or mtsidon)\n",
                     sep_arch.c_str());
             return 1;
         }
@@ -1772,6 +1832,18 @@ int crispasr_run_server(whisper_params& params, const std::string& host, int por
 
         const auto audio_file = req_part(req, "file");
         const std::string stems_csv = form_string(req, "stems", "");
+        // mtsidon only: restore this many of the most active speakers (0: everyone found).
+        int sep_speakers = 0;
+        if (const std::string v = form_string(req, "speakers", ""); !v.empty()) {
+            const int limit = sep_ctx->arch == SepArch::MT_SIDON ? mt_sidon_max_speakers(sep_ctx->mts_ctx) : 0;
+            sep_speakers = v.size() == 1 && v[0] >= '1' && v[0] <= '9' ? v[0] - '0' : -1;
+            if (sep_speakers < 1 || sep_speakers > limit) {
+                json_error(res, 400,
+                           limit > 0 ? "'speakers' must be 1 to " + std::to_string(limit)
+                                     : std::string("'speakers' needs an mtsidon separation model"));
+                return;
+            }
+        }
         fprintf(stderr, "crispasr-server: /v1/audio/separation received '%s' (%zu bytes, stems='%s')\n",
                 log_sanitize(audio_file.filename).c_str(), audio_file.content.size(), log_sanitize(stems_csv).c_str());
 
@@ -1857,6 +1929,7 @@ int crispasr_run_server(whisper_params& params, const std::string& host, int por
         mini_bs_roformer_result* mini_bsr_r = nullptr;
         scnet_result* scnet_r = nullptr;
         voice_isolator_result* vi_r = nullptr;
+        mt_sidon_result* mts_r = nullptr;
         {
             std::lock_guard<std::mutex> lock(sep_ctx->mtx);
             if (sep_ctx->arch == SepArch::HTDEMUCS) {
@@ -1920,6 +1993,23 @@ int crispasr_run_server(whisper_params& params, const std::string& host, int por
                 view.sample_rate = vi_r->sample_rate;
                 view.sources = vi_r->sources;
                 view.source_names = vi_r->source_names;
+            } else if (sep_ctx->arch == SepArch::MT_SIDON) {
+                mts_r = mt_sidon_separate(sep_ctx->mts_ctx, pcm.data(), n_frames, n_channels, sep_speakers);
+                if (!mts_r) {
+                    json_error(res, 500, "separation failed");
+                    return;
+                }
+                if (mts_r->n_sources == 0) {
+                    mt_sidon_result_free(mts_r);
+                    json_error(res, 422, "no speaker found in the recording");
+                    return;
+                }
+                view.n_sources = mts_r->n_sources;
+                view.n_channels = mts_r->n_channels;
+                view.n_frames = mts_r->n_samples;
+                view.sample_rate = mts_r->sample_rate;
+                view.sources = mts_r->sources;
+                view.source_names = mts_r->source_names;
             }
         }
 
@@ -1955,6 +2045,8 @@ int crispasr_run_server(whisper_params& params, const std::string& host, int por
             scnet_result_free(scnet_r);
         if (vi_r)
             voice_isolator_result_free(vi_r);
+        if (mts_r)
+            mt_sidon_result_free(mts_r);
 
         if (n_parts == 0) {
             json_error(res, 400, "no stems matched the selection");
@@ -1988,7 +2080,8 @@ int crispasr_run_server(whisper_params& params, const std::string& host, int por
         // Per-request parameter overrides.
         whisper_params rp = params;
         rp.language = form_string(req, "language", rp.language);
-        if (std::string lerr = validate_request_language(params.backend, rp.language); !lerr.empty()) {
+        if (std::string lerr = validate_request_language(params.backend, backend_name, params.model, rp.language);
+            !lerr.empty()) {
             json_error(res, 400, lerr, "invalid_request_error", "language");
             return;
         }
@@ -2115,7 +2208,7 @@ int crispasr_run_server(whisper_params& params, const std::string& host, int por
             return;
         }
 
-        auto result = dispatch_transcribe(audio_file, rp, /*need_timestamps=*/true);
+        auto result = dispatch_transcribe(audio_file, rp, /*need_timestamps=*/true, req.is_connection_closed);
         if (!result.ok) {
             json_error(res, 400, result.error);
             return;
@@ -2191,7 +2284,8 @@ int crispasr_run_server(whisper_params& params, const std::string& host, int por
         // Parse OpenAI form fields + CrispASR extensions.
         std::string response_format = form_string(req, "response_format", "json");
         std::string language = form_string(req, "language", params.language);
-        if (std::string lerr = validate_request_language(params.backend, language); !lerr.empty()) {
+        if (std::string lerr = validate_request_language(params.backend, backend_name, params.model, language);
+            !lerr.empty()) {
             json_error(res, 400, lerr, "invalid_request_error", "language");
             return;
         }
@@ -2412,7 +2506,7 @@ int crispasr_run_server(whisper_params& params, const std::string& host, int por
 
         const bool need_timestamps = response_format == "verbose_json" || response_format == "srt" ||
                                      response_format == "vtt" || response_format == "diarized_json";
-        auto result = dispatch_transcribe(audio_file, rp, need_timestamps);
+        auto result = dispatch_transcribe(audio_file, rp, need_timestamps, req.is_connection_closed);
         if (!result.ok) {
             json_error(res, 400, result.error);
             return;
@@ -4209,6 +4303,7 @@ int crispasr_run_server(whisper_params& params, const std::string& host, int por
                                 : sep_ctx->arch == SepArch::MINI_BS_ROFORMER ? "mini-bs-roformer"
                                 : sep_ctx->arch == SepArch::SCNET            ? "scnet"
                                 : sep_ctx->arch == SepArch::VOICE_ISOLATOR   ? "voice-isolator"
+                                : sep_ctx->arch == SepArch::MT_SIDON         ? "mtsidon"
                                                                              : "mel-band-roformer";
         fprintf(stderr, "  POST /v1/audio/separation         — source separation (%s, %d stems)\n", arch_name,
                 sep_ctx->n_sources());
@@ -4235,18 +4330,25 @@ int crispasr_run_server(whisper_params& params, const std::string& host, int por
     }
     if (params.server_ws_port >= 0) {
         const int ws_port = params.server_ws_port == 0 ? port + 1 : params.server_ws_port;
-        if (ws_stream_start(params.model.c_str(), ws_port, params.n_threads) == 0) {
+        std::vector<const char*> ws_key_ptrs;
+        ws_key_ptrs.reserve(api_keys.size());
+        for (const std::string& k : api_keys)
+            ws_key_ptrs.push_back(k.c_str());
+        if (ws_stream_start_ex(params.model.c_str(), host.c_str(), ws_port, params.n_threads,
+                               ws_key_ptrs.empty() ? nullptr : ws_key_ptrs.data(),
+                               static_cast<int>(ws_key_ptrs.size())) == 0) {
             ws_started = true;
             fprintf(stderr, "  WS   ws://%s:%d                 — real-time streaming ASR (binary PCM in, JSON out)\n",
                     host.c_str(), ws_port);
         } else {
-            fprintf(stderr, "crispasr-server: warning: failed to start WebSocket streaming on port %d\n", ws_port);
+            fprintf(stderr, "crispasr-server: warning: failed to start WebSocket streaming on %s:%d\n", host.c_str(),
+                    ws_port);
         }
         const int rt_port = ws_port + 1; // vLLM Realtime API on ws_port + 1
         whisper_params realtime_params = params;
         if (params.vad || !params.vad_model.empty())
             realtime_params.vad_model = crispasr_resolve_vad_model(params);
-        if (realtime_server_start(backend.get(), model_mutex, realtime_params, rt_port) == 0) {
+        if (realtime_server_start(backend.get(), model_mutex, realtime_params, rt_port, host, api_keys) == 0) {
             rt_started = true;
             fprintf(stderr, "  WS   ws://%s:%d/v1/realtime     — vLLM Realtime API (JSON WebSocket)\n", host.c_str(),
                     rt_port);
@@ -4254,7 +4356,8 @@ int crispasr_run_server(whisper_params& params, const std::string& host, int por
                 fprintf(stderr, "crispasr-server: warning: realtime VAD requested but its model could not be resolved; "
                                 "/v1/realtime will require client commits\n");
         } else {
-            fprintf(stderr, "crispasr-server: warning: failed to start vLLM Realtime API on port %d\n", rt_port);
+            fprintf(stderr, "crispasr-server: warning: failed to start vLLM Realtime API on %s:%d\n", host.c_str(),
+                    rt_port);
         }
     }
     fprintf(stderr, "\n");
@@ -4282,6 +4385,8 @@ int crispasr_run_server(whisper_params& params, const std::string& host, int por
             scnet_free(sep_ctx->scnet_ctx);
         if (sep_ctx->vi_ctx)
             voice_isolator_free(sep_ctx->vi_ctx);
+        if (sep_ctx->mts_ctx)
+            mt_sidon_free(sep_ctx->mts_ctx);
         sep_ctx.reset();
     }
 

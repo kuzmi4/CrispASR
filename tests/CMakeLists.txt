@@ -101,6 +101,24 @@ target_include_directories(test-realtime-turn-buffer PRIVATE ${PROJECT_SOURCE_DI
 target_link_libraries(test-realtime-turn-buffer PRIVATE Catch2::Catch2WithMain)
 catch_discover_tests(test-realtime-turn-buffer PROPERTIES LABELS "unit;realtime")
 
+add_executable(test-ws-auth test-ws-auth.cpp)
+target_include_directories(test-ws-auth PRIVATE ${PROJECT_SOURCE_DIR}/examples/server)
+target_link_libraries(test-ws-auth PRIVATE Catch2::Catch2WithMain)
+if (WIN32)
+    target_link_libraries(test-ws-auth PRIVATE ws2_32)
+endif()
+catch_discover_tests(test-ws-auth PROPERTIES LABELS "unit;realtime;ws")
+
+add_executable(test-tts-quality test-tts-quality.cpp)
+target_include_directories(test-tts-quality PRIVATE ${PROJECT_SOURCE_DIR}/src)
+target_link_libraries(test-tts-quality PRIVATE Catch2::Catch2WithMain)
+catch_discover_tests(test-tts-quality PROPERTIES LABELS "unit;tts;vt02")
+
+add_executable(test-tts-verified test-tts-verified.cpp)
+target_include_directories(test-tts-verified PRIVATE ${PROJECT_SOURCE_DIR}/src)
+target_link_libraries(test-tts-verified PRIVATE Catch2::Catch2WithMain)
+catch_discover_tests(test-tts-verified PROPERTIES LABELS "unit;tts;vt03")
+
 add_executable(test-index-echo-live test_index_echo_live.cpp)
 target_include_directories(test-index-echo-live PRIVATE ${PROJECT_SOURCE_DIR}/src)
 target_link_libraries(test-index-echo-live PRIVATE Catch2::Catch2WithMain index_echo crispasr-lib)
@@ -117,6 +135,13 @@ add_executable(test-index-echo-batch test-index-echo-batch.cpp)
 target_include_directories(test-index-echo-batch PRIVATE ${PROJECT_SOURCE_DIR}/src)
 target_link_libraries(test-index-echo-batch PRIVATE Catch2::Catch2WithMain crispasr-llama-core)
 catch_discover_tests(test-index-echo-batch PROPERTIES LABELS "unit;index-echo")
+
+# core_backend::sched_results_valid (#683): detects a Metal failure reported as
+# success. On a CPU-only scheduler it must pass without probing anything.
+add_executable(test-backend-status test-backend-status.cpp)
+target_include_directories(test-backend-status PRIVATE ${PROJECT_SOURCE_DIR}/src)
+target_link_libraries(test-backend-status PRIVATE Catch2::Catch2WithMain ggml ggml-cpu)
+catch_discover_tests(test-backend-status PROPERTIES LABELS "unit;backend-status")
 
 # Runtime-owned (llama) scheduler access to the shared activation collector.
 add_executable(test-imatrix-callback
@@ -401,6 +426,18 @@ target_compile_definitions(${VAD_TEST} PRIVATE
     SAMPLE_PATH="${PROJECT_SOURCE_DIR}/samples/jfk.wav")
 add_test(NAME ${VAD_TEST} COMMAND ${VAD_TEST})
 set_tests_properties(${VAD_TEST} PROPERTIES LABELS "unit")
+
+# Speech across a forced --vad-max-speech-duration-s cut (silero-vad #813);
+# the legacy run is the negative control and must see the old gap.
+add_executable(test-vad-max-split test-vad-max-split.cpp)
+target_include_directories(test-vad-max-split PRIVATE ../include ../ggml/include ../examples)
+target_link_libraries(test-vad-max-split PRIVATE common)
+target_compile_definitions(test-vad-max-split PRIVATE
+    VAD_MODEL_PATH="${PROJECT_SOURCE_DIR}/models/for-tests-silero-v6.2.0-ggml.bin")
+add_test(NAME test-vad-max-split COMMAND test-vad-max-split)
+add_test(NAME test-vad-max-split-legacy COMMAND test-vad-max-split)
+set_tests_properties(test-vad-max-split-legacy PROPERTIES ENVIRONMENT "CRISPASR_VAD_LEGACY_MAX_SPLIT=1")
+set_tests_properties(test-vad-max-split test-vad-max-split-legacy PROPERTIES LABELS "unit")
 
 #VAD test full uses crispasr_full with VAD enabled
 set(VAD_TEST test-vad-full)
@@ -2397,7 +2434,7 @@ catch_discover_tests(test-kugelaudio-params
 
 # ─── params/null-guard unit tests for backends the wiring audit flagged as
 # missing a test (tools/check-backend-wiring.py). No GGUF required. ─────────────
-add_executable(test-voxcpm2-tts-params test-voxcpm2-tts-params.cpp)
+add_executable(test-voxcpm2-tts-params test-voxcpm2-tts-params.cpp test-voxcpm2-weights.cpp)
 target_include_directories(test-voxcpm2-tts-params PRIVATE ${PROJECT_SOURCE_DIR}/src)
 target_link_libraries(test-voxcpm2-tts-params PRIVATE Catch2::Catch2WithMain voxcpm2_tts)
 catch_discover_tests(test-voxcpm2-tts-params
@@ -2438,8 +2475,8 @@ catch_discover_tests(test-mimoasr-params
     PROPERTIES LABELS "unit;mimo_asr"
 )
 
-# ─── test-gigaam-params — Catch2 unit tests for gigaam_context_params defaults
-# and null-guard coverage. No GGUF required. ───────────────────────────────────
+# ─── test-gigaam-params — Catch2 unit tests for gigaam_context_params defaults,
+# null-guard coverage and the language-hint grammar (metadata-only GGUF). ─────
 add_executable(test-gigaam-params
     test-gigaam-params.cpp
 )
@@ -2449,10 +2486,27 @@ target_include_directories(test-gigaam-params PRIVATE
 target_link_libraries(test-gigaam-params PRIVATE
     Catch2::Catch2WithMain
     gigaam
+    ggml
 )
 catch_discover_tests(test-gigaam-params
     TEST_SPEC "[unit]"
     PROPERTIES LABELS "unit;gigaam"
+)
+
+# ─── test-jais-asr-params — jais_asr defaults and null guards (#614). No GGUF required.
+add_executable(test-jais-asr-params
+    test-jais-asr-params.cpp
+)
+target_include_directories(test-jais-asr-params PRIVATE
+    ${PROJECT_SOURCE_DIR}/src
+)
+target_link_libraries(test-jais-asr-params PRIVATE
+    Catch2::Catch2WithMain
+    jais_asr
+)
+catch_discover_tests(test-jais-asr-params
+    TEST_SPEC "[unit]"
+    PROPERTIES LABELS "unit;jais-asr"
 )
 
 # ─── test-wespeaker — live integration tests for the WeSpeaker embedder
@@ -3433,10 +3487,12 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     target_include_directories(test-model-cpu-threads PRIVATE
         ${PROJECT_SOURCE_DIR}/src ${PROJECT_SOURCE_DIR}/ggml/include)
     target_link_libraries(test-model-cpu-threads PRIVATE
-        Catch2::Catch2WithMain nemotron paraformer dia-tts)
+        Catch2::Catch2WithMain nemotron paraformer dia-tts cohere_v2)
     target_link_options(test-model-cpu-threads PRIVATE "LINKER:--wrap=ggml_backend_free")
     catch_discover_tests(test-model-cpu-threads
         TEST_SPEC "[issue-486]" PROPERTIES LABELS "unit;model-threads;issue-486")
+    catch_discover_tests(test-model-cpu-threads
+        TEST_SPEC "[cohere_v2]" TEST_LIST cohere_v2_thread_tests PROPERTIES LABELS "unit;model-threads;cohere_v2")
 endif()
 
 # ─── test-cpu-backend-shim — #355 CPU-backend access shim
@@ -3525,6 +3581,21 @@ target_link_libraries(test-issue-150-cjk-fallback PRIVATE
 catch_discover_tests(test-issue-150-cjk-fallback
     TEST_SPEC "[issue-150]"
     PROPERTIES LABELS "unit;output;issue-150"
+)
+
+# Japanese transcript preservation and local subtitle timing (#668).
+add_executable(test-issue-668-subtitles
+    test-issue-668-subtitles.cpp
+    ${PROJECT_SOURCE_DIR}/examples/cli/crispasr_output.cpp
+)
+target_include_directories(test-issue-668-subtitles PRIVATE
+    ${PROJECT_SOURCE_DIR}/examples/cli
+    ${PROJECT_SOURCE_DIR}/src
+)
+target_link_libraries(test-issue-668-subtitles PRIVATE Catch2::Catch2WithMain)
+catch_discover_tests(test-issue-668-subtitles
+    TEST_SPEC "[issue-668]"
+    PROPERTIES LABELS "unit;output;issue-668"
 )
 
 # ─── test-issue-465-hangul-spaces — Korean keeps word spaces in display segments (hermetic, unit)
@@ -3750,6 +3821,22 @@ catch_discover_tests(test-lcs-dedup-driver
     PROPERTIES LABELS "unit;lcs;lcs-dedup"
 )
 
+# ─── test-loop-guard — Catch2 unit tests for core_loop_guard::Guard, which
+# stops a decoder's repetition loop while it is decoded.
+add_executable(test-loop-guard
+    test-loop-guard.cpp
+)
+target_include_directories(test-loop-guard PRIVATE
+    ${PROJECT_SOURCE_DIR}/src
+)
+target_link_libraries(test-loop-guard PRIVATE
+    Catch2::Catch2WithMain
+)
+catch_discover_tests(test-loop-guard
+    TEST_SPEC "[loop-guard]"
+    PROPERTIES LABELS "unit;loop-guard"
+)
+
 # ─── test-ngram-loop-fix — Catch2 unit tests for core_ngram::fix_loops, the
 # shared greedy-n-gram-loop collapse used by higgs-audio-v3-stt and
 # moss-transcribe to clean degenerate repeated-phrase output (issue #218).
@@ -3786,6 +3873,57 @@ catch_discover_tests(test-ngram-loop-fix-cjk
     PROPERTIES LABELS "unit;ngram-loop;cjk"
 )
 
+# ─── test-utterance-stream — utterance streaming for offline backends (stream kind 4):
+# VAD utterances, partials, commits at word boundaries (src/core/utterance_stream.h).
+add_executable(test-utterance-stream
+    test-utterance-stream.cpp
+)
+target_include_directories(test-utterance-stream PRIVATE
+    ${PROJECT_SOURCE_DIR}/src
+)
+target_link_libraries(test-utterance-stream PRIVATE
+    Catch2::Catch2WithMain
+)
+catch_discover_tests(test-utterance-stream
+    TEST_SPEC "[utterance-stream]"
+    PROPERTIES LABELS "unit"
+)
+
+# These probes inspect private Cohere v2 allocation state. Each builds the
+# implementation once, without exporting test hooks or linking cohere_v2.
+add_executable(test-cohere-v2-memory test-cohere-v2-memory.cpp)
+target_link_libraries(test-cohere-v2-memory PRIVATE ggml ggml-base Threads::Threads crispasr-core ctc-align)
+add_test(NAME cohere-v2-memory COMMAND test-cohere-v2-memory)
+set_tests_properties(cohere-v2-memory PROPERTIES LABELS "unit;cohere_v2")
+
+# The optional reference directory contains the base revision's cohere_v2.cpp.
+# Keep the ggml revision, compiler flags and harness identical across both arms.
+function(cohere_v2_benchmark target)
+    add_executable(${target} EXCLUDE_FROM_ALL cohere-v2-memory-bench.cpp)
+    target_link_libraries(${target} PRIVATE ggml ggml-base Threads::Threads crispasr-core ctc-align)
+endfunction()
+cohere_v2_benchmark(cohere-v2-memory-bench)
+if(CRISPASR_COHERE_V2_REFERENCE_DIR)
+    cohere_v2_benchmark(cohere-v2-memory-base)
+    target_include_directories(cohere-v2-memory-base BEFORE PRIVATE "${CRISPASR_COHERE_V2_REFERENCE_DIR}")
+endif()
+
+# ─── test-cohere-v2-align — label-id CTC forced alignment (Cohere Transcribe 2 word timestamps)
+add_executable(test-cohere-v2-align
+    test-cohere-v2-align.cpp
+)
+target_include_directories(test-cohere-v2-align PRIVATE
+    ${PROJECT_SOURCE_DIR}/src
+)
+target_link_libraries(test-cohere-v2-align PRIVATE
+    Catch2::Catch2WithMain
+    ctc-align
+)
+catch_discover_tests(test-cohere-v2-align
+    TEST_SPEC "[cohere_v2-align]"
+    PROPERTIES LABELS "unit;cohere_v2"
+)
+
 # ─── test-align-sentinel — forced-alignment collapse detector (PLAN.md §W3).
 # ctc_forced_align() emits t0==t1==0 for out-of-vocab words and for words the
 # Viterbi path never visits, inside a SUCCESSFUL return. Nothing checked for it.
@@ -3818,6 +3956,40 @@ target_link_libraries(test-vad-failover PRIVATE
 catch_discover_tests(test-vad-failover
     TEST_SPEC "[vad-failover]"
     PROPERTIES LABELS "unit;vad-failover"
+)
+
+# ─── test-core-dither — deterministic Gaussian dither for feature front ends
+# (core/dither.h; issue #643: without it digital silence reached Cohere
+# Transcribe 2 as an all-zero input and was transcribed as a looping sentence).
+add_executable(test-core-dither
+    test-core-dither.cpp
+)
+target_include_directories(test-core-dither PRIVATE
+    ${PROJECT_SOURCE_DIR}/src
+)
+target_link_libraries(test-core-dither PRIVATE
+    Catch2::Catch2WithMain
+)
+catch_discover_tests(test-core-dither
+    TEST_SPEC "[dither]"
+    PROPERTIES LABELS "unit"
+)
+
+# ─── test-hf-endpoint — HF_ENDPOINT mirror rewrite for automatic downloads and
+# the rule that HF_TOKEN is never sent to a mirror without an explicit opt-in
+# (core/hf_endpoint.h, issue #648).
+add_executable(test-hf-endpoint
+    test-hf-endpoint.cpp
+)
+target_include_directories(test-hf-endpoint PRIVATE
+    ${PROJECT_SOURCE_DIR}/src
+)
+target_link_libraries(test-hf-endpoint PRIVATE
+    Catch2::Catch2WithMain
+)
+catch_discover_tests(test-hf-endpoint
+    TEST_SPEC "[hf-endpoint]"
+    PROPERTIES LABELS "unit"
 )
 
 # ─── test-vad-keywords — --help and the resolver are two hand-maintained lists
@@ -4384,7 +4556,12 @@ catch_discover_tests(test-speaker-identity
 # cloning backend as <voice-dir>/<name>.wav + <name>.txt, the same clone
 # reference `--voice <path> --ref-text` gives it, and the same file the consent
 # gate hashed. Temp files + a fake backend; no model.
-add_executable(test-voice-dir-reference test-voice-dir-reference.cpp)
+# Include the #634 model-free test of the actual Kokoro adapter in this target
+# (same frontend includes and link dependencies, no new model downloads).
+add_executable(test-voice-dir-reference
+    test-voice-dir-reference.cpp
+    test-kokoro-voice-switch.cpp
+)
 target_include_directories(test-voice-dir-reference PRIVATE
     ${PROJECT_SOURCE_DIR}/include
     ${PROJECT_SOURCE_DIR}/examples
@@ -5263,7 +5440,7 @@ catch_discover_tests(test-kv-quant-roundtrip
 # PR #410: Chatterbox passes a per-layer KV-cache view directly to
 # flash_attn_ext. Pin both the non-zero layer offset and output equivalence to
 # the former materialized-contiguous path without requiring a model download.
-add_executable(test-flash-attn-kv-view test-flash-attn-kv-view.cpp)
+add_executable(test-flash-attn-kv-view test-flash-attn-kv-view.cpp test-whisper-attention-padding.cpp)
 target_include_directories(test-flash-attn-kv-view PRIVATE
     ${PROJECT_SOURCE_DIR}/ggml/include
 )
@@ -5272,8 +5449,8 @@ target_link_libraries(test-flash-attn-kv-view PRIVATE
     ggml ggml-base crispasr_link_ggml_cpu
 )
 catch_discover_tests(test-flash-attn-kv-view
-    TEST_SPEC "[unit][chatterbox][attention]"
-    PROPERTIES LABELS "unit;chatterbox"
+    TEST_SPEC "[unit][chatterbox][attention],[unit][whisper][attention]"
+    PROPERTIES LABELS "unit;chatterbox;attention"
 )
 
 # ─── test-core-adaln — core/adaln.h AdaLN-Zero modulation (ggml graph) ────────
@@ -6084,6 +6261,15 @@ set_tests_properties(test-server-tts PROPERTIES
     LABELS "live;server;tts"
     TIMEOUT 600)
 
+# ─── #634: Kokoro GGUF voice switching on a single HTTP server.
+add_test(NAME test-server-kokoro-voices
+    COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test-server-kokoro-voices.py
+    WORKING_DIRECTORY ${PROJECT_SOURCE_DIR})
+set_tests_properties(test-server-kokoro-voices PROPERTIES
+    LABELS "live;server;tts;kokoro"
+    TIMEOUT 1500
+    SKIP_RETURN_CODE 77)
+
 # ─── test-server-progress — live: GET /progress contract (#408): idle -1,
 # busy with 0..100 during a running job, reset after, and auth-gated like the
 # other introspection routes. Auto-discovers a small whisper/moonshine model;
@@ -6296,6 +6482,27 @@ if(UNIX AND Python3_EXECUTABLE)
         COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_session_utf8.py
         WORKING_DIRECTORY ${PROJECT_SOURCE_DIR})
     set_tests_properties(test-session-utf8 PROPERTIES LABELS "unit;session" TIMEOUT 60)
+    add_test(NAME test-cohere-v2-text-integrity
+        COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_cohere_v2_text_integrity.py
+        WORKING_DIRECTORY ${PROJECT_SOURCE_DIR})
+    set_tests_properties(test-cohere-v2-text-integrity PROPERTIES LABELS "unit;cohere_v2;issue-668" TIMEOUT 60)
+    add_test(NAME test-punctuation-language-warning
+        COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_punctuation_language_warning.py
+        WORKING_DIRECTORY ${PROJECT_SOURCE_DIR})
+    set_tests_properties(test-punctuation-language-warning PROPERTIES LABELS "unit;punctuation;issue-667" TIMEOUT 60)
+    add_test(NAME test-cohere-v2-retry-failures
+        COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_cohere_v2_retry_failures.py
+        WORKING_DIRECTORY ${PROJECT_SOURCE_DIR})
+    set_tests_properties(test-cohere-v2-retry-failures PROPERTIES LABELS "unit;cohere_v2;issue-664;issue-668" TIMEOUT 120)
+    add_test(NAME test-cohere-v2-request-hotwords
+        COMMAND ${CMAKE_COMMAND} -E env "CXX=${CMAKE_CXX_COMPILER}"
+            ${Python3_EXECUTABLE} -B ${CMAKE_CURRENT_SOURCE_DIR}/test_cohere_v2_request_hotwords.py
+        WORKING_DIRECTORY ${PROJECT_SOURCE_DIR})
+    set_tests_properties(test-cohere-v2-request-hotwords PROPERTIES LABELS "unit;cohere_v2;server" TIMEOUT 120)
+    add_test(NAME test-issue668-qwen-alignment
+        COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_issue668_qwen_alignment.py
+        WORKING_DIRECTORY ${PROJECT_SOURCE_DIR})
+    set_tests_properties(test-issue668-qwen-alignment PROPERTIES LABELS "unit;align;issue-668" TIMEOUT 120)
     add_test(NAME test-parakeet-window-metadata
         COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_parakeet_window_metadata.py
         WORKING_DIRECTORY ${PROJECT_SOURCE_DIR})
@@ -6464,6 +6671,13 @@ catch_discover_tests(test-core-gap-fill-policy
         LABELS unit
         WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}"
 )
+
+# ─── test-mt-sidon-plan — MT-Sidon speaker selection and latent join (#675, hermetic, unit)
+add_executable(test-mt-sidon-plan test-mt-sidon-plan.cpp)
+target_include_directories(test-mt-sidon-plan PRIVATE ${PROJECT_SOURCE_DIR}/src)
+target_link_libraries(test-mt-sidon-plan PRIVATE Catch2::Catch2WithMain)
+target_compile_features(test-mt-sidon-plan PRIVATE cxx_std_17)
+catch_discover_tests(test-mt-sidon-plan PROPERTIES LABELS "unit")
 
 # ─── test-arch-backend-map — general.architecture → backend table (hermetic, unit)
 # Guards issue #335: the C ABI and the CLI each had their own copy of this map
@@ -7107,6 +7321,17 @@ if(Python3_Interpreter_FOUND AND UNIX)
     set_tests_properties(cann-nz-cache-lifecycle PROPERTIES LABELS "unit;cann" TIMEOUT 60)
 endif()
 
+# #624: Redux base-3 ternary -> ggml Q2_0 packing. The converter round-trips
+# skip without a Q2_0-capable gguf-py; the wire-layout checks need numpy and
+# pytest, and the test reports skipped (77) where either is missing.
+if(Python3_Interpreter_FOUND)
+    add_test(NAME parakeet-redux-q2
+             COMMAND ${Python3_EXECUTABLE} -B -c
+                     "import importlib.util as u, sys; sys.exit(77) if not all(u.find_spec(m) for m in ('numpy', 'pytest')) else None; import pytest; sys.exit(pytest.main(['-q', '-p', 'no:cacheprovider', sys.argv[1]]))"
+                     ${PROJECT_SOURCE_DIR}/tests/test_parakeet_redux_q2.py)
+    set_tests_properties(parakeet-redux-q2 PROPERTIES LABELS "unit;parakeet" TIMEOUT 300 SKIP_RETURN_CODE 77)
+endif()
+
 # Stateful production-runtime regressions for the post-v0.8.49 audit.
 # These sources include the runtime TU to access its internal graph builders;
 # they deliberately do not link a second copy of the corresponding backend.
@@ -7341,6 +7566,21 @@ if(Python3_EXECUTABLE AND CRISPASR_BUILD_EXAMPLES)
     endforeach()
 endif()
 if(Python3_EXECUTABLE)
+    add_test(NAME whisper-cuda-kernel-controls
+        COMMAND ${Python3_EXECUTABLE} -B ${CMAKE_CURRENT_SOURCE_DIR}/test_whisper_cuda_kernel.py -v)
+    set_tests_properties(whisper-cuda-kernel-controls PROPERTIES LABELS "unit;ci" TIMEOUT 30)
+    add_test(NAME server-disconnect-acceptance-controls
+        COMMAND ${Python3_EXECUTABLE} -B ${CMAKE_CURRENT_SOURCE_DIR}/test_server_disconnect_acceptance_controls.py -v)
+    set_tests_properties(server-disconnect-acceptance-controls PROPERTIES LABELS "unit;ci" TIMEOUT 30)
+    add_test(NAME thewhisper-tensor-probe-controls
+        COMMAND ${Python3_EXECUTABLE} -B ${CMAKE_CURRENT_SOURCE_DIR}/test_thewhisper_tensor_probe.py -v)
+    set_tests_properties(thewhisper-tensor-probe-controls PROPERTIES LABELS "unit;ci" TIMEOUT 30)
+    add_test(NAME whisper-converter-precision
+        COMMAND ${Python3_EXECUTABLE} -B ${CMAKE_CURRENT_SOURCE_DIR}/test_whisper_converter_precision.py -v)
+    set_tests_properties(whisper-converter-precision PROPERTIES LABELS "unit;ci" TIMEOUT 30)
+    add_test(NAME thewhisper-acceptance-controls
+        COMMAND ${Python3_EXECUTABLE} -B ${CMAKE_CURRENT_SOURCE_DIR}/test_thewhisper_acceptance_checks.py -v)
+    set_tests_properties(thewhisper-acceptance-controls PROPERTIES LABELS "unit;ci" TIMEOUT 30)
     add_test(NAME sanitized-python-launch-controls
         COMMAND ${Python3_EXECUTABLE} -B ${CMAKE_CURRENT_SOURCE_DIR}/test_sanitized_python_launch.py -v)
     set_tests_properties(sanitized-python-launch-controls PROPERTIES LABELS "unit;ci" TIMEOUT 90)
@@ -7380,3 +7620,68 @@ target_link_libraries(vibevoice-negative-history-probe PRIVATE crispasr-core ggm
 include(${PROJECT_SOURCE_DIR}/cmake/SanitizedPythonTests.cmake)
 crispasr_preload_asan_for_python_tests(
     gguf-detector-metadata haas-dispatch-entrypoints test-quantizer-io)
+
+# ─── test-cpu-linear — core_cpu_linear BLAS vs scalar parity (PR #611) ───────
+# Links crispasr-cpu-blas like firered-vad; asserts the BLAS path is compiled
+# in exactly when CMake found CPU BLAS. No model required.
+add_executable(test-cpu-linear test-cpu-linear.cpp)
+target_include_directories(test-cpu-linear PRIVATE ${PROJECT_SOURCE_DIR}/src)
+target_link_libraries(test-cpu-linear PRIVATE Catch2::Catch2WithMain crispasr-cpu-blas)
+if(CRISPASR_CPU_BLAS_AVAILABLE)
+    target_compile_definitions(test-cpu-linear PRIVATE CRISPASR_EXPECT_CPU_BLAS=1)
+endif()
+catch_discover_tests(test-cpu-linear
+    TEST_SPEC "[unit]"
+    PROPERTIES LABELS "unit;firered"
+)
+
+# ─── test-packed-linear — core_packed_linear (the gigaam decoder's SIMD
+# GEMV/GEMM) vs the scalar loop it replaced, bit for bit on every ISA the host
+# has. Contraction off for this TU so the reference is the unfused chain the
+# kernels reproduce (see the hift-simdconv note above). No model required.
+if (NOT MSVC)
+    set_source_files_properties(test-packed-linear.cpp PROPERTIES COMPILE_OPTIONS "-ffp-contract=off")
+endif()
+add_executable(test-packed-linear test-packed-linear.cpp)
+target_include_directories(test-packed-linear PRIVATE ${PROJECT_SOURCE_DIR}/src)
+target_link_libraries(test-packed-linear PRIVATE Catch2::Catch2WithMain Threads::Threads)
+catch_discover_tests(test-packed-linear
+    TEST_SPEC "[unit][core][packed_linear]"
+    PROPERTIES LABELS "unit;core;gigaam"
+)
+
+# ─── test-gpu-plugin-hint — GPU plugin load-failure advice wording (#606) ────
+add_executable(test-gpu-plugin-hint test-gpu-plugin-hint.cpp)
+target_include_directories(test-gpu-plugin-hint PRIVATE ${PROJECT_SOURCE_DIR}/examples/cli)
+target_link_libraries(test-gpu-plugin-hint PRIVATE Catch2::Catch2WithMain)
+catch_discover_tests(test-gpu-plugin-hint
+    TEST_SPEC "[unit]"
+    PROPERTIES LABELS "unit;diag"
+)
+
+# ─── test-bt2-sampling — per-call bt2-tts sampling knobs (#609 follow-up) ────
+add_executable(test-bt2-sampling test-bt2-sampling.cpp)
+target_include_directories(test-bt2-sampling PRIVATE ${PROJECT_SOURCE_DIR}/examples/cli)
+target_compile_definitions(test-bt2-sampling PRIVATE CRISPASR_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
+target_link_libraries(test-bt2-sampling PRIVATE Catch2::Catch2WithMain)
+catch_discover_tests(test-bt2-sampling
+    TEST_SPEC "[unit]"
+    PROPERTIES LABELS "unit;tts"
+)
+
+# ─── test-issue-617-speaker-labels — --no-speaker-labels drops "(speaker N)" from text output (hermetic, unit)
+add_executable(test-issue-617-speaker-labels
+    test-issue-617-speaker-labels.cpp
+    ${PROJECT_SOURCE_DIR}/examples/cli/crispasr_output.cpp
+)
+target_include_directories(test-issue-617-speaker-labels PRIVATE
+    ${PROJECT_SOURCE_DIR}/examples/cli
+    ${PROJECT_SOURCE_DIR}/src
+)
+target_link_libraries(test-issue-617-speaker-labels PRIVATE
+    Catch2::Catch2WithMain
+)
+catch_discover_tests(test-issue-617-speaker-labels
+    TEST_SPEC "[issue-617]"
+    PROPERTIES LABELS "unit;output;issue-617"
+)

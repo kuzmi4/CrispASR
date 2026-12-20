@@ -1099,7 +1099,7 @@ static ggml_cgraph* higgs_stt_build_graph_llm_kv(higgs_stt_context* ctx, int n_p
 
     ggml_tensor* cur = embeds;
 
-    const core_attn::KvSelfAttnParams kvp = {
+    core_attn::KvSelfAttnParams kvp = {
         /*n_heads*/ n_q,
         /*n_kv_heads*/ n_kv,
         /*head_dim*/ hd,
@@ -1112,6 +1112,7 @@ static ggml_cgraph* higgs_stt_build_graph_llm_kv(higgs_stt_context* ctx, int n_p
         /*qk_norm_eps*/ eps,
         /*gqa_mode*/ core_attn::GQA_MANUAL_CONT,
     };
+    core_attn::use_view_kv(kvp, core_attn::view_kv_enabled(ctx->backend));
 
     for (uint32_t il = 0; il < hp.llm_n_layers; il++) {
         const auto& b = m.llm.blocks[il];
@@ -1426,6 +1427,18 @@ extern "C" higgs_stt_context* higgs_stt_init_from_file(const char* path, higgs_s
     return ctx;
 }
 
+// Frees the KV cache; the next higgs_stt_kv_init allocates afresh.
+static void higgs_stt_kv_release(higgs_stt_context* ctx) {
+    if (ctx->kv_buf)
+        ggml_backend_buffer_free(ctx->kv_buf);
+    if (ctx->kv_ctx)
+        ggml_free(ctx->kv_ctx);
+    ctx->kv_buf = nullptr;
+    ctx->kv_ctx = nullptr;
+    ctx->kv_k = ctx->kv_v = nullptr;
+    ctx->kv_max_ctx = 0;
+}
+
 extern "C" void higgs_stt_free(higgs_stt_context* ctx) {
     if (!ctx)
         return;
@@ -1439,10 +1452,7 @@ extern "C" void higgs_stt_free(higgs_stt_context* ctx) {
         ggml_backend_buffer_free(ctx->fused_buf);
     if (ctx->fused_ctx)
         ggml_free(ctx->fused_ctx);
-    if (ctx->kv_buf)
-        ggml_backend_buffer_free(ctx->kv_buf);
-    if (ctx->kv_ctx)
-        ggml_free(ctx->kv_ctx);
+    higgs_stt_kv_release(ctx);
     if (ctx->model.buf)
         core_gguf::release_weight_buffer(ctx->model.buf);
     if (ctx->model.buf_cpu)
@@ -1778,8 +1788,10 @@ extern "C" float* higgs_stt_run_encoder(higgs_stt_context* ctx, const float* mel
 extern "C" bool higgs_stt_kv_init(higgs_stt_context* ctx, int max_ctx) {
     if (!ctx || max_ctx <= 0)
         return false;
-    if (ctx->kv_k)
-        return true; // already initialized
+    // Reuse a cache that is large enough, else regrow: callers size it per call.
+    if (ctx->kv_k && ctx->kv_max_ctx >= max_ctx)
+        return true;
+    higgs_stt_kv_release(ctx);
 
     const auto& hp = ctx->model.hparams;
     const int hd = (int)hp.llm_head_dim;
@@ -1810,6 +1822,7 @@ extern "C" bool higgs_stt_kv_init(higgs_stt_context* ctx, int max_ctx) {
     ctx->kv_buf = ggml_backend_alloc_buffer(kv_backend, kbytes + vbytes);
     if (!ctx->kv_buf) {
         fprintf(stderr, "higgs_stt: failed to allocate kv buffer\n");
+        higgs_stt_kv_release(ctx); // no kv_k/kv_v without memory behind them
         return false;
     }
     char* base = (char*)ggml_backend_buffer_get_base(ctx->kv_buf);

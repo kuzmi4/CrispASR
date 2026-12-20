@@ -59,6 +59,11 @@ curl -H "Authorization: Bearer key-one" \
 `POST /v1/audio/transcriptions` is a drop-in replacement for the
 [OpenAI Whisper API](https://platform.openai.com/docs/api-reference/audio/createTranscription).
 
+If the client disconnects, the server stops the transcription before the next
+long-form slice (or before diarization) and frees the worker (#615). The
+log says `client disconnected, stopping transcription`. A proxy that keeps
+the upstream connection open hides the disconnect.
+
 ```bash
 # Same curl syntax as the OpenAI API:
 curl http://localhost:8080/v1/audio/transcriptions \
@@ -361,10 +366,10 @@ curl http://localhost:8080/v1/audio/speech \
 | `max_speech_tokens` | backend default | MOSS-TTS / moss-tts-local hard cap on generated audio frames (~12.5 frames/sec). The decode loop is forced to end once this many frames are produced, so it bounds the worst-case synthesis length even when the model never emits its end token. Per request. |
 | `min_speech_tokens` | backend default | MOSS-TTS / moss-tts-local minimum number of generated audio frames (~12.5 frames/sec). The decode loop is forbidden from ending until this many frames are produced. **Setting `min_speech_tokens == max_speech_tokens` yields exact-duration synthesis** — the model generates precisely that window of audio (within one frame ≈ 80 ms) with no post-hoc tempo change, which is what game-dubbing / lip-sync work needs. Per request. |
 | `frequency_penalty` | `0.0` | Opt-in repeated generated-token penalty for AR TTS backends. `0.0` disabled. |
-| `top_p` | backend default | Nucleus-sampling cutoff for AR TTS backends (tada, chatterbox). Applied per request; omit to keep the backend default. |
+| `top_p` | backend default | Nucleus-sampling cutoff for AR TTS backends (tada, chatterbox, bt2-tts). Applied per request; omit to keep the backend default. |
 | `min_p` | backend default | Min-p sampling cutoff for AR TTS backends. Per request. |
-| `top_k` | backend default | Top-k sampling cutoff (`0` = disabled). Honoured by tada. Per request. |
-| `repetition_penalty` | backend default | Talker repetition penalty (`1.0` = none). Honoured by tada, chatterbox. Per request. |
+| `top_k` | backend default | Top-k sampling cutoff (`0` = disabled). Honoured by tada and bt2-tts (for bt2-tts, `0` keeps the model's 50). Per request. |
+| `repetition_penalty` | backend default | Talker repetition penalty (`1.0` = none). Honoured by tada, chatterbox, bt2-tts. Per request. |
 | `do_sample` | backend default | `true`/`false` — enable/disable talker sampling (`false` = greedy). Honoured by tada. Per request. |
 | `num_candidates` | backend default | tada per-token flow-matching candidates: higher = more robust timing, lower = faster (`1` = single noise draw). Per request. |
 | `num_steps` | backend default | Flow-matching ODE steps. For tada this is the primary "quick and dirty" vs "slow and accurate" lever (Python `num_flow_matching_steps`, default 10): more steps = slower, higher acoustic fidelity. Also honoured by chatterbox/f5. Per request. |
@@ -493,8 +498,16 @@ for the backend (a `.gguf` profile wins, as in the consent gate), and a name
 with no file in `--voice-dir` stays a preset/bank name. pocket-tts, tada and
 vibevoice keep their own documented resolution.
 
-Preset-only backends (kokoro, orpheus) interpret `voice` according to their
-own conventions — see `docs/tts.md` for per-backend specifics.
+Kokoro loads a separate GGUF voice pack per speaker. With
+`--voice-dir ./voices`, a request with `"voice": "kokoro-voice-af_heart"`
+selects `./voices/kokoro-voice-af_heart.gguf` — use the exact extensionless
+name reported by `GET /v1/voices`. Changing that name on the next request
+switches packs on the same loaded model (#634); omitting it restores the
+server's startup `--voice` or the normal language/model companion fallback.
+Unknown or unreadable packs fail synthesis instead of reusing the last voice.
+The CLI also accepts an explicit `--voice /path/to/pack.gguf`.
+
+Orpheus interprets `voice` as its own preset name — see `docs/tts.md`.
 
 ### Long-form chunking for /v1/audio/speech
 
@@ -638,6 +651,7 @@ curl http://localhost:8080/v1/audio/separation \
 |---|---|---|
 | `file` | (required) | Audio file upload (multipart). Decoded to stereo at the model's native rate (44100 Hz). |
 | `stems` | `all` | Comma-separated stem subset to return (e.g. `vocals,drums`). |
+| `speakers` | all found | [`mtsidon`](mt-sidon.md) only: restore this many of the most active speakers (1 to 8). |
 
 Response is `multipart/mixed` with one `audio/wav` part per selected stem
 (stereo 16-bit PCM). Each part carries
@@ -645,8 +659,8 @@ Response is `multipart/mixed` with one `audio/wav` part per selected stem
 tag — the audio is the user's own.
 
 Returns `503` when `--separate-model` is not configured, `400` for
-missing/invalid audio or a `stems` filter matching nothing, `500` on
-backend failure.
+missing/invalid audio or a `stems` filter matching nothing, `422` when
+`mtsidon` finds no speaker, `500` on backend failure.
 
 ## Translation endpoint
 
@@ -768,8 +782,13 @@ key when keys are configured (only `/health` is public).
 ## Real-time streaming (WebSocket)
 
 Pass `--ws-port N` to expose a real-time streaming-ASR WebSocket alongside the
-HTTP server (`-1` = off, the default; `0` = HTTP port + 1; `N` = port N). This
-is the server analogue of the CLI `--stream` path.
+HTTP server (`-1` = off, the default; `0` = HTTP port + 1; `N` = port N). Both
+WebSocket listeners bind the same `--host` address as the HTTP server (default
+`127.0.0.1`) and enforce `--api-keys` / `CRISPASR_API_KEYS` when configured
+(accepting `Authorization: Bearer <key>`, `X-API-Key: <key>`, `?api_key=<key>`,
+or `Sec-WebSocket-Protocol: openai-insecure-api-key.<key>`, and returning HTTP
+`401 Unauthorized` before upgrading otherwise). This is the server analogue of
+the CLI `--stream` path.
 
 ```bash
 crispasr --server -m ggml-base.en.bin --backend whisper --ws-port 0
@@ -812,6 +831,16 @@ prefix. That's R2T2's prefix-rollback algorithm, on its `example.py` schedule
 (160 ms steps). Deltas are append-only. `CRISPASR_QWEN3_STREAM=1` enables the
 session for other Qwen3-ASR models, and `CRISPASR_QWEN3_STREAM_STEP_MS`,
 `_LOOKAHEAD_MS` and `_UNFIXED_TOKENS` tune it.
+
+The managed `confucius4-r2t2` alias uses the compact Q4_K download. In the
+[pinned CPU offline benchmark](https://github.com/CrispStrobe/CrispASR/actions/runs/47308287497),
+Q4_K had substantially higher word error rates than F16 on the German, French,
+and Spanish samples. The test used four FLEURS clips per language with
+automatic language selection. The same test also found language-dependent
+errors in F16, so check the intended language and use the explicit F16 or Q8_0
+filename from the [GGUF repository](https://huggingface.co/cstr/confucius4-r2t2-GGUF)
+if it works better for your recordings. The benchmark measured offline
+transcription quality.
 
 `--vad --vad-model MODEL` enables server-side turn detection on this endpoint.
 PCM is held outside ASR until speech is detected, a bounded onset buffer protects

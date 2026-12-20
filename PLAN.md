@@ -8,6 +8,265 @@ Both switches off unless set, so the default is the previous behaviour and the C
 untouched. Next: the A/B on Recheo's stand decides whether either becomes the default
 before `ca-0.8.55.2`; until then no tag.
 
+### NOW — explicitly requested single Kaggle CUDA v3 retry
+
+- Existing ASR owner. User requested one more GPU attempt after version2
+  remained QUEUED for almost8h. Fresh account snapshot:0running,1queued,
+  0unknown among30 recent sessions; about15GPUh remaining,0reserved.
+  Save version2 logs/files before push. Same provider slug, VERSION/output
+  namespace v3 only; same pinned e361 runtime/model/two clips/gates. No
+  selector/device fishing, model matrix, publication or CPU-job retry.
+  Public metadata lacks session ID required by cancellation endpoint, web
+  metadata access403; no cancellation was sent to an unverified ID. Existing
+  version2 cancellation is UNCONFIRMED; requested one retry fits2-session cap.
+
+- Version3 acceptedONCE at source2e1009d4f, finalpure12/12/privacy5/5PASS.
+  Version-specific14:08:55UTC readback: v2QUEUED andv3QUEUED/failure-null;
+  pulledv3SHA8da3f856...exactmatch. No CUDA execution proof. Prior2 is not
+  confirmed cancelled; no further submit/selector/account change.
+  [Actual protocol/state](docs/validation/whisper-cuda-qualification-20261203.md).
+
+### NOW — #615 actual CTest-summary repair / Linux artifact audit
+
+- Existing ASR owner, branch `validate/server-cpu-release-20261204-r2`.
+  Run47284854658 at c0f125b7b built CPU CLI and passed actual #617 CTest1/1,
+  then wrapper rejected new CTest summary `100% tests passed out of 1`.
+  HTTP/model cases UNRUN. Preserve failure/artifact15819367591; repair only
+  demonstrated summary-parser defect, add rejecting controls, one corrected
+  exact-source acceptance dispatch. No package rebuild:47284943826 PASSED,
+  artifact15816454815 ready for actual static/loader/notice audit. No models
+  or heavy build locally; GPU remains separate pending scope.
+
+- Parser repair sourcef0b18d9f1 pushed normally; corrected acceptance
+  [47345251383](https://github.com/CrispStrobe/CrispASR/actions/runs/47345251383)
+  dispatchedONCE/QUEUED. Final pure11/11/privacy5/5PASS, no runtime proof yet.
+  Linux candidate artifact15816454815 auditedPASS:7ELF closure/$ORIGIN,
+  GLIBC<=2.35, notices exactsource, CLIversion/help and quantizer usage start.
+  No model inference, package rebuild or publication.
+  [Terminal results, hashes and limits](docs/validation/cpu-release-preparation-20261204.md).
+
+### NOW — CPU server cancellation / release preparation (2026-12-04)
+
+- Owner: existing ASR lane, branch `validate/server-cpu-release-20261204`.
+  User authorized targeted #615 CPU acceptance and release preparation.
+  Reuse existing cancellation implementation; qualify actual HTTP disconnect,
+  long-form boundary, skipped diarization and subsequent worker reuse with
+  pinned Parakeet/Sortformer inputs on one GitHub CPU job. Internal Parakeet
+  decode is one server slice: no instantaneous/backend-internal stop claim.
+  Heavy CPU queue empty at admission. No local native/model build; preserve
+  user.slice5GiB/1GiB reserve. No new models or performance matrix.
+  Refresh draft v0.8.56 packaging/readiness from code and existing evidence;
+  no version bump/tag/publication. Existing Kaggle version2 stays queued;
+  no duplicate GPU attempt. Claim precedes acceptance-script changes.
+
+- Exact source `c0f125b7b7fa05d2af2cc65b81c02a1d5da7ac38` pushed normally.
+  CPU acceptance47284854658 and Linux-only empty-tag packaging47284943826
+  dispatchedONCE, queued/no allocated runner or steps at readback. Pure8/8,
+  privacy5/5, syntax/diffPASS; native/HTTP/#617/package proof remainsUNRUN.
+  Follow-up: Linux job144879249004 now running Build after checkout/depsPASS;
+  no package artifact yet. CPU HTTP job stillQUEUED/steps[]. Fresh Kagglev2
+  read07:04UTC stillQUEUED/failure-null; no new run or unchanged controls.
+  [Actual scope, source hashes and remaining gates](docs/validation/cpu-release-preparation-20261204.md).
+
+### NOW — bounded Whisper CUDA qualification (2026-12-03)
+
+- The pinned Colab T4 run passed both clips' CUDA logits, CLI, and Python
+  Session checks. [Acceptance receipt](docs/validation/whisper-cuda-qualification-20261203.md#december-5-colab-t4-acceptance).
+
+- Owner: existing ASR lane. User requested testing per sibling Kaggle guide.
+  Prepare one legitimate native CUDA test of merged e361fa2b7 using the existing
+  pinned F16 model and JFK/Korean original-reference fixtures. No conversion,
+  quantization, benchmark matrix or publication. Keep the existing CPU gates.
+  Require actual GPU compute evidence separately for logits, CLI and Session.
+  Existing old GPU array audit is a separate queued control, not runtime proof.
+  Final source/guard/witness controls12/12 PASS retained, not rerun. Native
+  CUDA kernelv1 was submittedONCE; December4 statusCANCEL_ACKNOWLEDGED with
+  null failure message. Preserved version1 log0bytes/output0files; execution
+  and cancellation reason unknown. CUDA runtime remainsUNPROVEN. Need actual
+  provider cancellation cause/execution evidence before repair; no unchanged
+  retry, duplicate run, watcher or publication.
+  December4 renewed user request: fresh30-session snapshot terminal, no
+  running/queued/unknown and~15h quota remaining admitsONE version2 attempt.
+  Only VERSION/output namespace changes, same pinned runtime/model/gates.
+  Version2 ACCEPTED at sourceaae4d3c82; readbackQUEUED/failure-null, uploaded
+  SHAb2453b99...exactmatch. New version pure12/12/privacy5/5PASS; CUDA pending.
+  [Protocol/actual state](docs/validation/whisper-cuda-qualification-20261203.md).
+
+### Whisper audio-padding repair — CPU pass, PR625 draft validation pending
+
+- Owner: existing ASR lane; [draft PR625](https://github.com/CrispStrobe/CrispASR/pull/625).
+  Four logical K/V lengths now exclude unmasked
+  physical padding while retaining padded storage/offsets and FA defaults.
+  Producer47101165606 and consumer47102800791 at d74094353 pass both clips'
+  logits/CLI/Session; CPU operator run47118018328 passes2/2 tests. See
+  [source, evidence and remaining scope](docs/validation/whisper-audio-padding-20261203.md).
+  Minimal review branch is based on current main892936099; qualified runtime
+  files/ggml pin and operator source hashes match. Normal exact-head PR CI,
+  GPU/Metal/performance and publication remain unproven/held.
+
+
+- Historical first converter-repair attempt (superseded by the padding result):
+  frozen source6486d6f8 on
+  `qualify/623-precision-20261203` and use the exact two-clip
+  [requalification plan](docs/validation/thewhisper-623-requalification-plan.md).
+  User approved the explicit two-phase queue exception. Producer47048610521,
+  job144054539821, source6486d6f8, PASSED with complete artifact15693267104.
+  Independent reference/manifest/EOS audit passed; new model8f2db078...13383d3,
+  declared1624575106bytes. Actualnewbias samplematches1280sourceF32valuesexactly.
+  Same-head consumer47057549713/job144084624777 completedFAILURE: English
+  logits/CLI/SessionPASS; KoreanlogitsFAIL, KoreanCLI/SessionUNRUN. Preserve
+  that failed source648 control alongside the later passing padding repair.
+  Existing extended47023942208 snapshot has137 jobs:61 success,
+  2 active,74 queued (full job inventory; run-level status alone was incomplete).
+  Preserve that matrix. The explicit exception covers this producer and its
+  conditional same-head consumer; old GPU audit stays separate.
+
+- 2026-12-03 root claim: with provider queues still occupied, perform a bounded
+  byte audit of the old converted artifact and one source tensor. Read only
+  a capped compressed prefix and the pinned safetensors header/conv1 bias;
+  do not download/load a full model or run inference. Establish whether the
+  actual candidate bytes exhibit the repaired F32-rounding defect before any
+  numerical-cause claim.
+  Completed: all1,280 actual conv1-bias values in the old F32-designated payload
+  exactly match source rounded through F16, with maximum error0.0001047849655.
+  The repaired real NumPy loop preserves original source bytes. Read4.2MB
+  archive/74KB source, no full model or runtime. Three parser/comparison controls
+  pass; [scoped result](docs/validation/thewhisper-tensor-prefix-20261203.json).
+  This proves candidate conversion damage, not the Korean gate's runtime fix.
+
+- 2026-12-03 root claim: source inspection confirms the converter unconditionally
+  rounds tensor data to F16 before choosing F32 output. Repaired the cast
+  branch; actual-loop IEEE mock baseline2FAIL/2PASS becomes4/4PASS. Existing
+  F16 input/output controls pass. CTest/exact-head CI/framework/model conversion
+  remain UNRUN. This deterministic serialization defect does not establish a
+  fix for the Korean mismatch. Existing GPU audit still QUEUED at04:42:41UTC
+  with no failure message; no new model/provider run or re-push. See
+  [precision repair](docs/validation/whisper-converter-precision-20261203.md).
+- Follow-up actual NumPy1.26.4 component check: official cp312 wheel size/SHA
+  verified and extracted into task isolation; no shared environment change or
+  compile. The actual converter loop with NumPy reproduces2FAIL/2PASS before
+  the repair and4/4PASS after; updated default pure controls also4/4PASS.
+  Same four cases, no Torch/model execution. Added an opt-in real NumPy mode;
+  full model conversion/qualification and exact-head CI remain UNRUN. Existing
+  provider queues prevent another heavy submission; do not duplicate jobs.
+
+- Continue #623's first candidate from docs-only checkpoint `db57a6061`.
+  Pin `TheStageAI/thewhisper-large-v3-turbo` revision
+  `27cace36991425c1836e6c5bc7ed1010a313c74e`; standard root checkpoint only,
+  not TheStageAI's Elastic SDK/engine variants.
+- Root owns hosted orchestration; two bounded existing agents own the public
+  Whisper logit-probe fixture and pure scale-aware/transcript controls. No
+  runtime graph changes or duplicated provider/model runs.
+- Local user.slice is above build admission; no local model/build is allowed.
+  Existing Actions queued/in-progress lists were empty. Use one bounded hosted
+  CPU producer, checkpoint converted bytes/reference before native acceptance,
+  then validate exact artifact/source in a separate consumer phase.
+- First producer [46963069098](https://github.com/CrispStrobe/CrispASR/actions/runs/46963069098)
+  at `086ae5b7550691363cfe7aef9a8a9034955eceaf` failed before model work:
+  OpenAI Whisper's isolated setup imports unavailable `pkg_resources`.
+  The actual producer script was skipped; no reference/native result exists.
+- Repair: a producer-specific build constraint pins setuptools80.9.0 (official
+  wheel inspected/verified to contain pkg_resources). Runtime/model/SDK pins,
+  build isolation and all numerical/transcript gates remain unchanged.
+  Preserve the failed run; move the qualification branch only by normal
+  fast-forward after terminal failure and submit one repaired producer.
+- Repaired producer [46966980070](https://github.com/CrispStrobe/CrispASR/actions/runs/46966980070),
+  job `143770586751`, source `ddce2cabdab81ea4da2df95cdb5c680a4268d7ba`;
+  terminal failed before reference inference; no native consumer was submitted.
+- Producer46966980070 passed installation and conversion, then failed before
+  reference inference because ffmpeg was absent. Its partial converted artifact
+  15652912896 is retained, with no COMPLETE marker. Add pinned imageio-ffmpeg0.6.0
+  and an early decoder/version preflight; preserve model/converter/gates.
+- Decoder-repaired producer [46972536328](https://github.com/CrispStrobe/CrispASR/actions/runs/46972536328),
+  job143790929708, frozen source203ef7fead92786672ca11c4941c1b09dbd8bfe9,
+  submitted after Pages succeeded and active/queued lists were empty. Await
+  its exact result; no duplicate model/provider run. Producer passed; independent
+  COMPLETE/manifest/case-logit hash/finite/EOS audit passed (selected evidence
+  only, no local model payload). Same-source native consumer46974908702 is
+  failed at the Korean logit gate: cosine0.992777336, relativeL2 0.135223685.
+  Preserve failed artifact15656803701; no threshold/pin/feature waiver.
+- Retained16 pure controls, probe syntax and three decoder mock controls pass.
+  Recovered headroom admitted native-artifact acquisition and independent raw
+  audit: English logits/CLI/Session PASS; Korean logits FAIL. Korean CLI/Session
+  alone remain UNRUN. No model/native execution occurred on the shared host.
+- User explicitly requested one GPU kernel with network access after reading
+  the sibling Kaggle guide. Prepared self-contained CUDA/stdlib retained-array
+  audit in `tools/kaggle/thewhisper-623-logit-audit/`, with direct pinned evidence
+  retrieval and the existing credential dataset. No new evidence dataset,
+  model, native build or threshold waiver. AST/CPU controls pass; publication
+  succeeded: version1 accepted, uploaded script hash93dba311...e3e8c1d verified
+  by pull. Initial state QUEUED; actual CUDA report pending. Five privacy checks
+  and actual bounded acquisition pass. Preserve the failed Korean result.
+- Planned gates: immutable source/model/audio/tokenizer hashes, converted-binary/header
+  integrity, same-mel/prefill first-step logits (cosine and scale), decoded-output
+  match through CLI and session C ABI. Two public fixtures only; no model/quant
+  sweep, GPU/performance claim or registry entry before actual acceptance.
+
+### GPU input preparation — metadata complete, execution unrun (2026-12-02)
+
+- [#610/#613 immutable inputs](docs/validation/gpu-610-613-input-pins.md):
+  current VibeVoice Q8_0 and corrected Nemotron Q4_K are pinned by revision,
+  byte size and published SHA; both FLEURS text manifests are hashed. No model
+  weights/audio were downloaded and exact reporter input identity is incomplete.
+- Fresh headroom later admitted one read-only provider-account listing, which
+  succeeded. GPU quota/slots/device remain unverified; no GPU run was started.
+  Preserve the existing TheWhisper compute submission and actual runtime gates.
+
+### Release/backlog preparation — completed; GPU acceptance blocked (2026-12-02)
+
+- Audited code `fc2547e8609ba66b533eb7bf4aaa2a4f90dd795f`; branch
+  `review/status-20261202`. Three bounded subagents completed the release,
+  Compact Redux and #623 lanes; root reconciled this plan and assessed GPU
+  admission. No duplicate runtime experiments or builds.
+- [Current maintenance handoff](docs/maintenance-handoff.md) and
+  [release readiness](docs/validation/release-readiness-20261202.md) reconcile
+  all 14 open issues and the sole open PR against actual source/comments.
+  [v0.8.56 notes](https://github.com/CrispStrobe/CrispASR/releases/tag/v0.8.56) are ready; VERSION remains
+  0.8.55. No bump/tag/publication or issue closure.
+- [PR #616 direction](docs/validation/compact-redux-integration-direction.md):
+  prefer the existing ggml fork, format/CPU first and separate accelerators;
+  serialized type-ID, module compatibility and contributor agreement still
+  need resolution. No public reply, workflow approval or merge was sent.
+- [#623 triage](docs/validation/issue623-model-triage.md): TheWhisper standard
+  checkpoint first; Fourier needs full generation-recipe plumbing and NC
+  treatment; Ishiki needs multi-stream/router/fusion orchestration. Exact
+  checkpoint support and actual VRAM by quant remain unqualified.
+- [GPU acceptance](docs/validation/gpu-acceptance-610-613.md) for #610/#613 is
+  prepared but unrun. No local CUDA device; 128 MiB provider-client allowance
+  would violate 1 GiB projected headroom at the observed user.slice usage.
+  Remote authentication/slots are unverified. No provider job was launched.
+- Existing audited source has 11 successful reported workflows. The dated
+  queues below are historical: #599 merged/#598 closed; #609 per-request
+  setters/reply and #579 Ultra auto-download/local head already exist.
+- Keep user.slice <=3.8 GiB before builds, at least1 GiB projected headroom
+  under5 GiB and at least12 GiB free fast disk for heavy builds. Preserve all
+  runtime, model, sanitizer, feature and performance gates. No new backend,
+  model, performance or CI execution is implied by these documentation results.
+
+### Silero VAD v6.3 — now the `--vad` default (2026-11-27)
+
+`-vm silero-v6.3` downloads `ggml-silero-v6.3.0.bin` from cstr/silero-vad-GGUF
+(pinned commit). Our conversion is byte-identical to the open ggml-org/whisper-vad#2
+upload. Before switching the default (PR #612):
+- Re-check the default `--vad-threshold`: upstream says v6.3 is slightly stricter at
+  the same threshold.
+- Upstream segmentation fixes: #813 ported (test-vad-max-split, legacy gate
+  CRISPASR_VAD_LEGACY_MAX_SPLIT); #805 was already in place; #818 (VADIterator) and #806
+  (collect_chunks) are in Python helpers we do not port.
+- hikari and index-echo pin their own ggml-silero-v6.2.0.bin (sibling file / GGUF key),
+  matched to upstream references run with v6.2, so the --vad default does not reach them.
+- Threshold and quality: tools/ci-heavy/vad_v63_eval.py (parity vs silero-vad Python,
+  recall / false speech / pause splits / parakeet WER for v6.2@0.5 vs v6.3@0.5..0.35).
+- Result (heavy-cpu 46049678414, 12 long LibriSpeech files, 72 utterances):
+  v6.3@0.5 WER 0.036 vs v6.2@0.5 0.044; post-merge recall 0.980/0.981, false speech
+  0.368/0.377. Raw segments: v6.3 cuts less non-speech (0.123 vs 0.154) and splits
+  short pauses more often (0.25 s: 8/10 vs 6/10). Lower thresholds buy no WER (0.043).
+  Keep threshold 0.5 for v6.3. Source context (CRISPASR_SILERO_SOURCE_CONTEXT=1) brings
+  probs to ~1e-3 of Python but changes no product metric; leave it opt-in.
+  Switched: default downloads our pinned cstr copy; `-vm silero-v6.2` keeps the old one.
+  Could move the URL to ggml-org once
+  whisper-vad#2 lands. Small sample, so treat the WER gain as "no regression".
+
 ### ASR final checkpoint / handoff (2026-11-18)
 
 - Final user instruction authorizes the normal checkpoint push. See
@@ -324,6 +583,139 @@ before starting. The full scope of each task (exact runs, inputs, commands and
 acceptance) is in [the handoff, "Open tasks"](docs/maintenance-handoff.md#open-tasks--fully-scoped).
 
 ## NOW — open lanes, fully scoped (2026-11-03)
+
+### Verified long-form TTS / Twelve-TTS-inspired improvements (2026-12-08)
+
+- Status: OPEN, unclaimed; feature backlog, not a release blocker. Claim one
+  task at a time with owner, source SHA and missing evidence before coding.
+  Recheck current code and in-flight branches; do not duplicate shipped work.
+- References: [Twelve-TTS](https://github.com/heynomads/twelve-tts),
+  [MOSS Local v1.5](https://huggingface.co/OpenMOSS-Team/MOSS-TTS-Local-Transformer-v1.5),
+  [existing GGUFs](https://huggingface.co/cstr/moss-tts-local-v1.5-GGUF),
+  [#249](https://github.com/CrispStrobe/CrispASR/issues/249),
+  [TTS guide](docs/tts.md). Existing native MOSS Local inference, codec,
+  authorized reference-WAV cloning and sentence/clause chunking are the
+  starting point. Extend common TTS orchestration, not a redundant Twelve
+  backend. No Python/PyTorch or network service in the production runtime.
+
+- [ ] **VT01 — Source/license audit and baseline.** Pin Twelve source revision,
+  MOSS/codec model revisions, checkpoint and asset hashes; inventory required
+  versus optional dependencies, individual licenses and voice/data rights.
+  Inspect existing segmenter, sampler, C ABI, server, ASR and speaker
+  embedding APIs. Record a small fixed EN/DE corpus (numbers, negation,
+  repeated words, punctuation, multi-paragraph text) with rights-cleared
+  synthetic/authorized references, seeds and baseline failures.
+  **DoD:** reproducible manifest, commands and CPU/Metal baseline receipt
+  with text errors, duration, termination, RTF and peak memory; license
+  decisions documented. No GPL/NC production dependencies; no claim that
+  a weight license grants voice/personality rights.
+
+- [ ] **VT02 — Native text/audio quality scorer (after VT01).** Reuse native
+  ASR and the existing audio/resampling layer. Normalize locale-aware
+  spoken text without masking numbers, negations or omissions; report
+  WER/CER, substitutions, insertions/deletions, repetitions, silence,
+  duration outliers and termination. Thresholds configurable per language;
+  ASR uncertainty is a diagnostic, not proof of correct/incorrect speech.
+  **DoD:** model-free golden tests for each error class, Unicode, empty
+  output and uncertain ASR; pinned real ASR controls with accepted and
+  rejected clips; stable per-segment machine-readable diagnostics.
+
+- [ ] **VT03 — Bounded verified synthesis and retries (after VT02).** Reuse
+  existing sentence/clause splitting and TTS sessions. Add opt-in common
+  policy for bounded per-segment attempts, deterministic seed derivation,
+  token/time limits, cancellation, ranking and explicit fail/partial-output
+  semantics. Do not silently accept the last failed candidate or alter
+  unverified-mode defaults. Reuse models/reference tokens where possible;
+  provide a sequential/low-memory execution mode.
+  **DoD:** fake-backend tests cover success, retry, exhaustion, cancellation,
+  missing ASR, concurrency and no leaked contexts; real MOSS Local plus
+  one unrelated native TTS backend demonstrate failure detection and recovery.
+  Expose CLI and common session/C ABI options, then HTTP with matching
+  semantics; bind through existing wrapper patterns, test ABI autodetection
+  separately from CLI, and document unsupported streaming modes.
+
+- [ ] **VT04 — MOSS Local sampling and quantization stability (after VT01;
+  independent of VT02–03).** Compare upstream text/stop-channel sampling,
+  EOS/token-budget behavior and reference conditioning against the native
+  implementation. Reproduce the documented Q4_K long-form runaway and
+  isolate the failing stage; evaluate selective F16/Q8 retention rather
+  than treating retries as a numerical fix. Keep current reliable defaults
+  until parity and quality are demonstrated.
+  **DoD:** pinned upstream reference dumps and native stage comparisons;
+  fixed-seed short/long EN/DE controls for F16, Q8_0 and Q4_K/mixed;
+  report termination, WER/CER, RTF and peak memory on CPU/Metal; CUDA
+  explicitly unqualified until run. Record failures as well as improvements.
+
+- [ ] **VT05 — Speaker consistency, reference cache and joins (after VT03).**
+  Reuse qualified native speaker embeddings (audit TitaNet/ECAPA options);
+  compare each generated segment to the authorized reference, calibrate
+  similarity with same/different-speaker controls, and keep it optional.
+  Cache reference conditioning by model/codec/reference/settings identity;
+  isolate requests and invalidate on changes. Use native DSP for bounded
+  loudness normalization, silence trimming and click-free joins; apply
+  existing disclosure/watermark/provenance handling to final output.
+  **DoD:** cache hit/miss and isolation tests; speaker-score false
+  accept/reject controls; sample-rate/length/clipping/join tests; real
+  multi-paragraph synthesis with drift and resource metrics. Never bypass
+  existing cloning authorization or expose reference audio in diagnostics.
+
+- [ ] **VT06 — Twelve demo checkpoint and voice assets (after VT01).**
+  Audit [demo weights](https://huggingface.co/heynomads/twelve-demo-voice)
+  and [voice presets](https://huggingface.co/datasets/heynomads/twelve-voices)
+  separately from code (declared Apache-2.0 and CC BY 4.0 respectively;
+  verify pinned revisions and provenance). Compare config/tensor schema to
+  the existing MOSS Local converter; support sharded safetensors only if
+  needed. Convert locally with exact tensor accounting and F16 oracle;
+  check Q8/mixed quantization after F16 passes. Import presets as explicit,
+  attributed, rights-cleared references, not hardcoded identities.
+  **DoD:** reproducible conversion/hash manifest, tokenizer/codec compatibility,
+  native F16 parity and fixed-text smoke tests; publish/register only cleared
+  artifacts with notices, no automatic download/default switch before
+  approval. Unreleased production fine-tune is out of scope.
+
+- [ ] **VT07 — MOSS VoiceGenerator (after VT01; separate model lane).**
+  Audit [MOSS-VoiceGenerator](https://huggingface.co/OpenMOSS-Team/MOSS-VoiceGenerator)
+  architecture/config and codec compatibility; reuse native MOSS delay
+  transformer and codec primitives where actually equivalent. Implement
+  converter, text-description conditioning and reference audio generation;
+  feed the generated reference into existing authorized cloning workflow.
+  **DoD:** pinned license/hash manifest, upstream-to-GGUF tensor accounting,
+  stage parity and end-to-end F16 CPU/Metal samples for contrasting
+  descriptions; mixed quant only after quality gates. Register model,
+  document CLI/C ABI and test architecture-based autodetection; no claim
+  of CUDA or description fidelity without measured evidence.
+
+- [ ] **VT08 — Long-form product qualification (after VT03–05).** Fixed
+  short and multi-paragraph EN/DE/one additional supported language corpus;
+  compare baseline versus verified synthesis, record accepted/rejected
+  segments, retries, WER/CER, speaker similarity, duration, RTF and peak
+  memory (including a 16 GiB Apple Silicon target). Add opt-in batching
+  only after a sequential baseline; verify ordering, bounded memory and
+  cancellation. Do not promise universal correctness from ASR agreement.
+  **DoD:** model-free CTest/CI tests green, reproducible real-model receipts,
+  CLI/HTTP/C ABI regression coverage and documented binding support,
+  no changed default quality or disclosure behavior, user-facing examples
+  in `docs/tts.md` and limitations/acceptance gaps in the validation receipt.
+  Move completed tasks to HISTORY only with commit and evidence links.
+
+### Issue #610 VibeVoice GPU parts — local Apple-silicon Metal check, open (2026-11-24)
+
+- Source: main `3ec6affb3` and later. CPU-proven (truncation, frequency penalty; CI + heavy-cpu green). Not yet run on any GPU: (a) the encoder out-of-memory retry in `run_encoder_stage` (`src/vibevoice.cpp`, halves the 300 s window down to 30 s when the graph cannot be allocated, only on a non-CPU backend and only when `CRISPASR_VIBEVOICE_ENCODER_CHUNK_SECONDS` is unset); (b) session `n_gpu_layers` reaching the loader via `core_gpu_layers::resolve()` (`src/core/gpu_layers.h`).
+- Why a Mac: the Kaggle weekly GPU quota is exhausted (2026-11-24). The prepared Kaggle kernel `tools/kaggle/vibevoice-610-gpu/` (local, uncommitted) is the CUDA version of the same check; push it once after the quota resets.
+- Feasibility: (b) works on Metal as-is (Metal backend != CPU backend, so the layer split runs). (a) needs a real allocation failure; on unified memory that happens only when one buffer exceeds `maxBufferLength` (logged as `max_buffer_size` / `recommendedMaxWorkingSetSize` at load). A 300 s window needs ~8 GB of encoder activations, so an 8–16 GB Mac should fail cleanly; a 32 GB+ Mac will probably not, and then (a) stays CUDA-only. A Metal pass does not prove the CUDA failure path (`cudaMalloc` failure -> gallocr) — record it as Metal evidence only.
+- Build: `cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=ON -DGGML_METAL=ON && cmake --build build --target crispasr-cli crispasr-lib`. Model `cstr/vibevoice-asr-GGUF` / `vibevoice-asr-q4_k.gguf`. Input: `samples/jfk.wav` tiled to 320 s (16 kHz mono).
+- Steps and acceptance:
+  1. Record `sysctl hw.memsize` and the Metal `max_buffer_size` line.
+  2. Control: `CRISPASR_VIBEVOICE_ENCODER_CHUNK_SECONDS=300 crispasr --backend vibevoice -m <model> -f long320.wav -np -nt -n 300` must FAIL (non-zero or empty). If it succeeds, the Mac cannot reach (a): stop, note it, leave (a) to Kaggle.
+  3. Same command without the env var must print `encoder failed (likely out of GPU memory); retrying with a N s window`, exit 0 and contain "ask not what your country".
+  4. Unsqueezed `jfk.wav` (11 s) must print no retry line (no false trigger).
+  5. Python `Session(model, backend="vibevoice", use_gpu=True, n_gpu_layers=8)` with `CRISPASR_LIB_PATH=build/src/libcrispasr.dylib`: stderr has `vibevoice: layer offload (lm.layers.): gpu=[0,8)`, transcript contains the JFK sentence. Same with `n_gpu_layers=None`: no offload line. `CRISPASR_N_GPU_LAYERS=8` without the argument: offload line (old path still works).
+- Done when steps 1–5 are recorded here with the Mac model/RAM and commit; then post a short follow-up on #610 (ask the maintainer first).
+
+### Issue #609 bt2-tts remaining defects — fix on main, reply drafted (2026-11-27)
+
+- Done: 2de2f9ae splits a sentence over the 600-byte TTS chunk cap at a clause boundary (000522: old cut broken in 9/28 runs, clause split 0/28; CI 46000563841, lint 46000568395 green). The other 26 defect classes are the model's, measured in HISTORY 2026-11-27 with `tools/ci-heavy/bt2_609_ab.py`; input-side guidance (write `Monsieur`, spell out elided years, no `[brackets]` around spoken text) is in the bt2-tts row of `docs/tts.md`.
+- Reconciled 2026-12-02: the owner reply is already posted on #609. Per-request temperature/top-k/top-p/repetition penalty are implemented in `93cc8f44c`; per-request token limits are implemented in `c12523fdf`. These are completed source fixes, not pending adapter work. The reporter plans a new corpus pass. Remaining name/year/pronunciation/sampling limitations are described in the issue; the retained CPU measurements do not certify GPU behavior. See [release readiness](docs/validation/release-readiness-20261202.md).
 
 ### Issue #589 generated semantic feedback — gated implementation Codex (2026-11-14)
 
@@ -1200,3 +1592,18 @@ instructions remain in gitignored local Markdown.
   exact; invalid mode/count/input/F16 overflow controls and0.25 perturbation pass.
   [Receipt](docs/vibevoice/prefill-kv-mode-control-2026-11-15.json).
 - No native rebuild,7B/GPU run, production-default or threshold change.
+
+
+2026-12-03 evidence correction and GPU audit: the downloaded raw receipt shows
+English logits, CLI and Session PASS; Korean logits FAIL. Earlier English-failure
+attribution came from a generic traceback and was incorrect. Independent raw
+array metrics reproduce both outcomes; English transcripts independently match.
+User explicitly requested one network-enabled GPU kernel. Prepared CUDA/CPU
+retained-array audit with pinned artifacts and existing credential dataset; no
+model or native build. No threshold/pin/feature waiver. Runtime result pending.
+
+### Whisper short DTW windows and VAD state reuse
+
+- Recovered the short-window alignment and parallel VAD state fixes from the
+  October validation branches. The 15 model-free timeline tests pass,
+  including one- to four-frame DTW windows and offsets beyond available audio.

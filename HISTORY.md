@@ -1,3 +1,51 @@
+## 2026-12-19 — Context-Assist production line merged onto upstream `v0.8.61`
+
+Upstream release `v0.8.61` (`1c8cfaab`, 2026-12-18) is merged under the Context-Assist
+patches. `VERSION` moves 0.8.55 -> 0.8.61 and the `ggml` pointer 7c0a9284 -> b2c04a75
+(upstream's); the Metal cache-flush patch still applies unchanged. Only the release tag
+is merged, not the unreleased commits on upstream `main`.
+
+Conflicts, both sides kept:
+
+- `src/core/asr_context_bias.h` — upstream splits the endpoint boost into `own_boost`
+  and the suffix aggregate `boost`, and adds `apply_bias_ar`. The fork's ID-mode
+  `apply_bias` walks the failure chain itself, so it adds the child's `own_boost`: the
+  aggregate would count a suffix endpoint twice.
+- `src/crispasr_c_api.cpp` — upstream's `transcribe_piece(…, true)` replaces
+  `transcribe_single` in the chunked merge loop; F3 still fails the whole call when a
+  piece fails, and the piece budget is restored on that return too.
+- `src/core/backend_caps_table.h` — upstream's new `mega-asr`/`qwen3` rows (parameter
+  counts, `language-detect`) plus the fork's `unbounded-input`/`internal-chunking` verbs.
+- `models/convert-parakeet-to-gguf.py` — upstream's `--quant q2_0` (Moondream Redux)
+  joins F7's license/source metadata; `q2_0` is not a file type, so it leaves the
+  writer's default instead of indexing the fork's quant map.
+- `tests/test_context_bias.cpp` — the fork's text-mode/`tokenize_spm_form` cases and
+  upstream's new `apply_bias_ar`/Cohere cases are both kept. Upstream's
+  "CTC ignores the weak-start flag" case now asserts the fork's no-start-boost rule at
+  the root (Context-Assist #103) with the six-argument call.
+- `HISTORY.md` and `PLAN.md` — both sides prepended; both kept.
+
+GigaAM: upstream rewrote `gigaam_rnnt_decode` into a windowed, threaded joint
+(`gigaam_joint_out`, `GIGAAM_JOINT_WINDOW`, cblas fallback) and added the v4 Zapformer
+encoder and Multilingual-v2 language hint. The fork's hook is ported into that loop, not
+back into the old one: `core_rnnt::bias_window` (`src/core/rnnt_greedy.h`) biases every
+window column before the argmax scan with the match state of the last emitted token and
+re-argmaxes it; `apply_bias` leaves a column whose blank dominates untouched, and
+`advance` runs after an emitted token. An empty trie skips the step, so the window's own
+argmax stands bit for bit. `gigaam_set_hotwords` keeps its rnnt+spm gate (`-2` for CTC or
+charwise vocabularies); v4 e2e-rnnt/raw-rnnt (`head_type=rnnt`, `tokenizer_type=spm`,
+`blank_id=1024`) take hints, the ctc variants do not. Three model-free `bias_window`
+cases join the greedy-loop seam tests.
+
+Cohere Transcribe 2: upstream's `src/cohere_v2_hotwords.h` and the `CA_HAVE_COHERE_V2`
+branch of `crispasr_session_set_hotwords` land as-is beside the fork's four-backend
+apply lambda; the fork's inserted/built accounting and `-2` fail-closed path are
+unchanged.
+
+Verification: the CI gate (`context-assist-tests` + `ctest -L unit -L context-assist`)
+is 4/4 green; the fork's patch file list against `v0.8.61` is the same 29 files as
+before the merge, and all 25 `Context-Assist` anchors survive.
+
 ## 2026-11-25 - Context-Assist: term-hint blank gate by margin, depth ramp
 
 The text-mode bias had two measured limits of its own shape, not of its plumbing: the
@@ -91,6 +139,183 @@ which is red on upstream `main` too (two of its four unwrapped symbols are upstr
 Patches intact by content: 26/26 `Context-Assist` anchors in the same ten files, the TDT
 blank-dominant gate, the `reject_external_file` model gate, session beam forwarding for
 parakeet/nemotron, and the `unbounded-input`/`internal-chunking` verbs in the caps table.
+## 2026-12-18 — Archived shipped December work from PLAN.md (MT-Sidon #675, Cohere v1/v2 #664/#667/#668/#672/#674, VoxCPM2 #661, Whisper #663, FireRed #627, R2T2)
+
+### MT-Sidon multi-speaker separation (#675)
+
+- Claimed 2026-12-14 in `feat/mt-sidon-675`: `--separate --backend mtsidon`,
+  one 24 kHz track per speaker. Encoder and decoder run in `src/sidon.cpp`,
+  activities come from `nemotron3-diar`. `tools/ci-heavy/mt_sidon_port.py`
+  converts, quantizes and compares with upstream's Python on CPU.
+- F16 and Q8_0 pass every stage against upstream on CPU and CUDA; Q4_K fails the
+  predictor and is not published. Q8_0 (registry default) and F16 are on
+  `cstr/MT-Sidon-GGUF`. [Numbers](docs/mt-sidon.md#validation).
+- Left out: upstream's `--enrollment` mode (needs WavLM-SV), and a mixed-precision
+  Q4.
+
+### Cohere v1 and v2 front end against transformers
+
+- `fix/cohere-v2-exact-frontend` (2026-12-14): the GGUFs hold the checkpoint's
+  bf16-rounded window and filterbank; both runtimes now restore the exact values
+  at load, so published files stay valid. v1 also fed the masked last mel frame.
+- v1, 24 French clips: token-identical to transformers 24/24 in F16 and Q8_0
+  (15 and 16 with the extra frame). v2 Nano F16: 48 of 50, was 44; the other two
+  split at near-ties. [Measurements](docs/validation/cohere-frontend-parity.md).
+- Open: CUDA/Metal and the Arabic v1 model were not replayed.
+
+### Cohere v2 loops that beam 5 does not fix (#674)
+
+- `fix/cohere-v2-split-loops-674` (2026-12-14): a chunk that also loops with
+  beam 5 is cut at its quietest point and decoded in parts. No loop left in 64
+  runs of the reporter's clip (2B and Nano) nor in the 43 looping decodes of
+  #672. transformers loops on the same windows.
+  [Measurements and limits](docs/validation/issue674-loops-beyond-beam5.md).
+- `--chunk-seconds` now reaches `cohere_v2`. Open: CUDA/Metal not replayed.
+
+### Cohere v2 irregular decoder loops (#672)
+
+- `fix/cohere-v2-irregular-loop-672` (2026-12-14): the #668 beam-5 retry needed
+  32 exact repeats and missed loops that never become periodic. It now also
+  fires on 128 tokens with at most 40 distinct ones. transformers
+  loops as often (12 of 50 decodes, our F16 11), so this is the model and not
+  the port. `--frequency-penalty` /
+  `set_frequency_penalty` now reach `cohere_v2`.
+- Nano on the reporter's clip cut at 25 offsets, two modes, three precisions:
+  34 of 43 loops recovered (Q8_0 13/14, F16 10/11, Q4_K 11/18), no change to
+  the 107 other decodes and no retry in an hour of meeting audio.
+  [Measurements and limits](docs/validation/issue672-irregular-loop.md).
+- Chunks where beam 5 loops as well: see #674 above. Open: CUDA/Metal.
+
+### Japanese song subtitle follow-up (#667)
+
+- Implemented in `fix/cohere-japanese-song-667` on 2026-12-13 after reading the
+  complete issue and reporter command. The CLI warns before loading the
+  managed `punctuate-all` checkpoint for known Japanese/Chinese/Korean
+  languages. It preserves the requested model and explicit forced-aligner
+  contract, with no capability inference for custom model files.
+- Fresh CPU Q8_0 inference covers the supplied song's 745–818 s passage.
+  With the same native text/times, the old formatter's two beam-5 cues reach
+  39.26 s; the merged #670 formatter gives 13 cues, maximum 8 s. Actual
+  FireRed VAD with CLI defaults and beam 1 reproduces a 65.43 s unpunctuated
+  cue, close to the attached 65.40 s cue; the repair again gives 13 cues,
+  maximum 8 s. Both controls preserve complete decoded text, positive timing
+  and inter-cue gaps without overlaps. Short Latin-word boundary grace can
+  exceed the default 42-character target.
+- The diagnostic passes eight tests / 61 cases normally and under UBSan;
+  the actual CLI translation unit passes syntax-only compilation. No further
+  formatter change is needed. [Audio/model/source identities and results](docs/validation/issue667-japanese-songs.md)
+  distinguish the #665 native producer from the merged #670 formatter.
+- The full recording, native Cohere v1, F16 Windows/CUDA, human lyric/timing
+  accuracy and Qwen3 inference remain outside this bounded check. PR #665
+  merged on 2026-12-13 as `d20f0a9`; #671 integrates that main and requires
+  fresh combined-head CI before merge.
+
+### Cohere v2 memory use across recordings (#664)
+
+- `fix/cohere-v2-memory-664` releases obsolete decoder buffers, repairs
+  allocation retries and adds shorter windows and opt-in workspace trimming.
+  Run the Cohere v2 memory replay on the pinned 2B and Nano Q8_0 models.
+  Compare retained buffers and peak RSS separately. CUDA VRAM and throughput
+  still need the reporter's device profile.
+- Continuation claimed on 2026-12-13 in
+  `fix/cohere-v2-memory-664-integration`: integrate main `2497f9d`, repair the
+  two missing direct CPU-backend includes, and verify the existing memory
+  fixture plus the #668 repetition retry with and without workspace trimming.
+  Reuse the pinned model and existing native build dependencies. No new CUDA
+  VRAM result or full-repository build is implied by these bounded checks.
+- Integration checks pass: the direct-header gate covers all 147 users; the
+  existing native allocation/cleanup fixture exits successfully. On the exact
+  #668 first-loop clip, default and `TRIM=1` both recover 116 tokens and 107
+  positive timed units, exactly matching the earlier repaired output. Both
+  release per-decode caches; trim reduces tracked retained scheduler/KV bytes
+  from 143,190,624 to zero. [Scope and measurements](docs/validation/issue664-main-integration.md).
+- Review also reproduced a late beam-expansion failure being accepted by the
+  retry as a short successful decode. Both beam paths now propagate callback
+  failure before accepting output, so the retry preserves the original tokens
+  and probabilities. Eight focused controls pass normally and under UBSan;
+  the two late-failure cases failed before the fix. The native memory fixture
+  was rebuilt successfully on the final source, and one final-source default
+  first-loop run exactly matches the earlier recovered output and memory state.
+
+- Merged on 2026-12-13 as `d20f0a9` (47 successful checks, 5 skipped;
+  both 2B and Nano Q8_0 replays passed). Issue #664 remains open for CUDA
+  measurements from the reporter.
+
+### Japanese Cohere v2 subtitle and alignment integrity (#668)
+
+- Implemented in `fix/issue-668-japanese-subtitles` on 2026-12-13 after reading
+  the full issue and comment 7667160100. Japanese byte tokens and punctuation
+  survive native alignment; subtitles retain canonical text and local timing;
+  extreme low-beam loops receive one beam-5 retry. Long CLI Qwen alignment uses
+  complete native anchors and rejects invalid replacements transactionally.
+- Verified all 11 supplied exports: full decoder text preserved; native beam 3
+  becomes 195 cues and beam 5 becomes 187, both with maximum 8 s cues. Native
+  CPU inference independently reproduces and repairs all three reported loops,
+  including a two-chunk batched retry. Fresh complete-file CPU beam-1 inference
+  completes all 22 chunks with exactly three recoveries, 2,186 positive timed
+  units and complete text. Its SRT has 190 cues, maximum 42 characters / 8 s,
+  no overlaps or zero-duration cues, and 169 timing gaps.
+  Formatter 25 cases/463 assertions,
+  Cohere integrity 11 tests, Qwen integration 11 tests, and existing alignment
+  controls pass. [Inputs, results and limits](docs/validation/issue668-japanese-subtitles.md).
+- Windows/CUDA, the broader full-file beam/VAD matrix, and real Qwen model acceptance
+  remain separate gates. No release or full-resolution timing claim.
+
+### VoxCPM2 reference encoding on discrete GPUs (#661)
+
+- `fix/voxcpm2-voice-661` keeps the VAE and RALM host-readable while
+  leaving TSLM, LocEnc and LocDiT blocks on the GPU by default. Tested the
+  host filter with all 112 encoder block names and a mixed GGUF fixture.
+- For hardware acceptance, build `test-voxcpm2-vae-live` with CUDA or Vulkan.
+  Set `CRISPASR_MODEL_VOXCPM2_FULL` to the full model path and
+  `CRISPASR_VOXCPM2_TEST_SPLIT=1`, leave `CRISPASR_VOXCPM2_HOST_WEIGHTS`
+  unset and run `ctest --test-dir build -R "VoxCPM2 voice cloning" -V`.
+  The test requires split weights and compares reference-conditioned
+  synthesis with the same text and seed in zero-shot mode. Windows CUDA
+  and hardware Vulkan remain to be confirmed.
+
+### CLI device selection (#663)
+
+- `fix/whisper-device-663` applies a visible GPU index once, after backend
+  filtering. Check Whisper compute and weight placement together, preserve
+  caller visibility settings and cover engines using the shared selector.
+
+### FireRedASR2-AED CTC output and GPU greedy decoder (#627)
+
+- Claim `fix/firered-asr-627-20261206`. Expose the auxiliary frame logits via
+  the existing Session API, clarify the external aligner requirement, and
+  qualify a greedy GPU decoder with unchanged beam search behavior. Run unit
+  and real-model acceptance checks.
+
+- Local acceptance passed with 7 unit cases and the Q8_0 GGUF on Apple M1.
+  Python Session matched transcripts on Mandarin and JFK in CPU and Metal
+  modes and returned 326 × 8667 and 275 × 8667 CTC scores. The CLI matched
+  greedy transcripts with and without decoder offload and exercised beam
+  size 3. The Mandarin decoder stage took 4.99 s before offload and 1.57 s
+  with Metal. Windows CUDA acceptance remains open.
+
+### NOW — v0.8.56 release candidate
+
+- Branch `release/v0.8.56-candidate` from `77f83e417`. Reproduce the two
+  extended TTS failures, decide the R2T2 managed default using the pinned
+  benchmarks, then validate the versioned candidate and native/wheel assets.
+  Publish only after the release checks pass. Preserve the existing GPU
+  qualification runs and report any device-specific evidence gaps.
+
+### R2T2 offline greedy decoding ends inside the language header
+
+- The pinned Q4_K model ended the automatic JFK decode after the
+  `language` token. The CLI now retries an incomplete header once at
+  `<asr_text>`. All five CPU and six Metal Q4_K cases passed, including
+  explicit language, Mandarin, silence, and noise. The Metal beam control
+  passed. The Q8_0 JFK control produced text on its first decode.
+
+## 2026-11-27 — bt2-tts: the 27 remaining #609 defects classified; long sentences split at clause boundaries
+
+- **Classification** of the reporter's 27 ear-confirmed defects (796 Frankenstein chunks, build 1851d53, seed 87, voice Piedmont, CFG 1, q4_k, Whisper): 7 French honorific "M." misreads, 13 name / rare-word mispronunciations, 1 word dropped at a server chunk boundary (000522), 2 insertions inside a generation (000487 repeated clause, 000595 click), 1 trailing word (000241), 1 open year "17-." (000189), 2 bracketed editorial insertions skipped (000325, 000525). Recomputing the server's chunk plans reproduces every join in the reporter's audio (exactly n-1 interior 200 ms digital-zero runs per file). Sites cluster at generation edges: 5/28 in the first two words of a generation, 3/28 in the last two (chance ~0.6 each).
+- **Upstream comparison** (breezeblue-ai/breeze-tts a43d19e, API streaming path and eager `generate()`, read line by line): same prompt template, no text normalisation, no chunking, EOS = backbone class 2051 sampled at temperature 0.9 / top-k 50 like any code, repetition penalty 1.1 once per distinct generated cb0 token, reserved ids masked in both decoders, causal codec without trimming. Prompt-token parity holds on all 31 reporter prompts (HF tokenizer round trip as `templates.py` does it vs our tokenizer). No port deviation; apart from the chunk boundary the classes are the model's.
+- **Fix** (2de2f9ae, `crispasr_tts_split_long_sentence`): a sentence over the 600-byte cap was cut at the last space before the cap; 000522 (the only such sentence in the book) became "... where the priest and" / "his mistress ...". Now: strongest clause boundary in a balanced window (`;` `:` `?` `!`, dashes, CJK fullwidth marks, then commas, then spaces; "; and ..." ranks as a comma; a space after a kept "M." last), pieces >= cap/4, UTF-8-safe hard cut; `CRISPASR_TTS_CLAUSE_SPLIT=0` restores the old split. A/B on that sentence through the server (q4_k, 2 voices x 14 seeds, arms interleaved): old cut 9/28 runs broken at the cut ("his" dropped 5x incl. seed 87, "and" dropped, "he"/"fri" inserted, the instruction's "avoid accelerating" read in place of the phrase, one 25 s babble), clause split 0/28 there and 1/28 near any piece boundary (a sentence-initial "The" dropped); mean word edits 8.5 vs 4.1 (one-sided Fisher p = 0.006). CI 46000563841 14/14, lint 46000568395 11/11.
+- **Measured model behaviour** (`tools/ci-heavy/bt2_609_ab.py`: the defect pieces sent exactly as the server generates them, CPU, 310 pieces, parakeet; as a positive control parakeet hears 18 of the 27 defects in the reporter's own audio, the misses include 3 the reporter marked borderline): "M." misread in 20/41 instances at q4_k and 14/29 at q8_0 (reporter audio 6/13), **1/39 with "Monsieur" written out** (the tokenizer gives "M. Krempe" the same pieces as the initial in "John M. Smith"); the open year "17-." gains an invented digit in 14/20 runs; "[The moon]" skipped in 5/5 runs, the bracketed Wordsworth attribution in 2/5; an extra word at the end of ~8 % of pieces; no insertion of 3+ words in 310 pieces. Names / rare words: 19/75 sites wrong over 5 seeds at q4_k and also 19/75 at q8_0, the same words each time ("Clerval" -> "Clerville", Duvillard, gibe, "soul-inspiriting"), so this is the model, not the quantization; a q4_k with the text encoder's Q4_0-fallback projections at Q8_0 is no better (22/75). Runs 45971286708, 45971290117, 45971293966, 45971591324, 45971595319, 45990172178, 45990176089, 45990180560, 45990185335; control 45971297459.
 
 ## 2026-11-24 — CUDA FA: head size 512 decode back to pre-sync speed on Turing
 

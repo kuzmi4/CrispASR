@@ -140,6 +140,7 @@ REGISTERED_BACKENDS: Dict[str, str] = {
     # autoregresses with a KV cache that doesn't have a clean "per-step
     # logits" entry point the way the speech-LLMs do.
     "cohere":     "reference_backends.cohere",
+    "cohere_v2":  "reference_backends.cohere_v2",  # Cohere Transcribe 2 / Nano (independent torch reference)
     # Tiron (#295): Whisper large-v3 + inline <|speakerN|> markers. Dumps mel +
     # encoder_output (structural parity) and the CONSTRAINED-GRAMMAR decoded
     # transcript (the acceptance target — see reference_backends/tiron.py). The
@@ -335,6 +336,9 @@ REGISTERED_BACKENDS: Dict[str, str] = {
     # Qwen3-1.7B LM. Ships modeling+processing code (no GitHub clone needed).
     # model_dir = OpenMOSS-Team/MOSS-Transcribe-preview-2B HF id or local dir.
     "moss-transcribe": "reference_backends.moss_transcribe",
+    # Jais-ASR (#614): Qwen3-Omni audio tower + projector + K2-Horizon LM, via
+    # the checkpoint's own trust_remote_code processor / generate().
+    "jais-asr": "reference_backends.jais_asr",
     # Hojo-ASR-Multi-V1: Qwen3-Omni audio tower + 2-block WeNet Conformer
     # adapter + Qwen3-4B LM. Drives the upstream `hojo-asr` PyPI package
     # (pip install hojo-asr) rather than re-implementing the forward pass.
@@ -402,6 +406,10 @@ REGISTERED_BACKENDS: Dict[str, str] = {
     # HiDolen V2.5 shared-decoder four-stem model; use its pinned original blueprint.
     "mini-bs-roformer": "reference_backends.mini_bs_roformer",
     "voice-isolator": "reference_backends.voice_isolator",
+    # MT-Sidon (#675): multi-speaker separation. model_dir = release directory;
+    # MT_SIDON_SRC = src of github.com/sarulab-speech/Sidon, MT_SIDON_DIARIZER =
+    # Nemotron-3-Diarization.nemo. Audio arg = a conversation.
+    "mtsidon": "reference_backends.mt_sidon",
     # MioCodec v2 (§249): neural audio codec. model_dir = HF repo ID
     # ("Aratako/MioCodec-25Hz-44.1kHz-v2") or local snapshot dir.
     # Audio arg = mono WAV at 44100 Hz. Captures decode path intermediates

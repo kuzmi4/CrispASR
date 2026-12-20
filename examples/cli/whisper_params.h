@@ -45,6 +45,7 @@ struct whisper_params {
     bool translate = false;
     bool detect_language = false;
     bool diarize = false;
+    bool no_speaker_labels = false; // #617: no "(speaker N) " in txt/srt/lrc/console
     bool tinydiarize = false;
     bool split_on_word = false;
     bool no_fallback = false;
@@ -134,6 +135,9 @@ struct whisper_params {
     bool separate = false;
     std::string stems;          // comma-separated stem subset; empty/"all" = every stem
     std::string sep_output_dir; // output dir for stems; empty = alongside input
+    // MT-Sidon only: restore all speakers in one batched predictor pass
+    // (old Python Sidon serial_speakers=false; faster, K x activation VRAM).
+    bool mtsidon_batch_speakers = false;
 
     // Pitch (F0) estimation. --pitch routes to the pitch dispatcher
     // (crispasr_pitch_cli) BEFORE any transcribe backend is built; the model
@@ -175,6 +179,7 @@ struct whisper_params {
     std::string source_lang;
     std::string target_lang;
     bool punctuation = true;
+    std::string transcript_mode; // cohere_v2: "verbatim" (default) or "clean"
     std::string punc_model;
     std::string truecase_model;
     int flush_after = 0;
@@ -613,6 +618,10 @@ struct whisper_params {
     // WAV/PCM/f32 dispatch. Default 1.0 = no resample. The CLI ignores
     // this; only the server route reads it.
     float tts_speed = 1.0f;
+
+    // --tts-pitch-shift: additive F0 offset in Hz for backends that predict
+    // pitch explicitly (fastpitch). 0 = model pitch unchanged.
+    float tts_pitch_shift = 0.0f;
 
     // Opt-in Qwen3-TTS capture correlation and source-text pairing. These
     // fields are populated only when CRISPASR_QWEN3_TTS_CAPTURE_DIR is enabled.

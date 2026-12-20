@@ -14,6 +14,8 @@
 // match; `blank` does not move it. The match state lives for one call (a form
 // does not continue across calls). An empty trie leaves the logits untouched.
 //
+// bias_window() is the same step for the windowed loop gigaam_rnnt_decode runs.
+//
 // Header-only, no ggml dependency.
 
 #pragma once
@@ -24,6 +26,26 @@
 #include <vector>
 
 namespace core_rnnt {
+
+// Bias a window of independent joint columns before the decode's argmax scan
+// (GigaAM's windowed greedy loop, where `tok` already holds each column's
+// unbiased argmax). Every column before the first emission shares one match
+// state, so the whole window takes the same step; a column whose blank
+// dominates is left untouched, and an empty trie changes nothing.
+inline void bias_window(const core_context_bias::Trie& trie, core_context_bias::MatchState& st, float* logits,
+                        int n_cols, int n_vocab, int blank_id, float boost, int* tok) {
+    if (trie.empty())
+        return;
+    for (int c = 0; c < n_cols; c++) {
+        float* lg = logits + (size_t)c * (size_t)n_vocab;
+        core_context_bias::apply_bias(trie, st, lg, n_vocab, boost, blank_id);
+        int best_i = 0;
+        for (int v = 1; v < n_vocab; v++)
+            if (lg[v] > lg[(size_t)best_i])
+                best_i = v;
+        tok[c] = best_i;
+    }
+}
 
 struct emission {
     int id;

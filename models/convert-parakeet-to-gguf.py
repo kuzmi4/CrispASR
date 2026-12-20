@@ -237,7 +237,7 @@ def dequant_ternary(qweight, scales, in_features: int, group: int):
     return s * (codes.to(torch.float32) - 1.0)
 
 
-def load_hf(path: str) -> dict:
+def load_hf(path: str, *, redux_q2: bool = False) -> dict:
     """An HF ParakeetForTDT snapshot (dir or repo id) -> the dict convert() expects."""
     import json
     from safetensors.torch import load_file
@@ -253,26 +253,62 @@ def load_hf(path: str) -> dict:
         p = Path(snapshot_download(path, allow_patterns=patterns))
     cfg = json.loads((p / "config.json").read_text())
     if is_phonon2(cfg):
+        if redux_q2:
+            sys.exit("--quant q2_0 requires a Moondream Redux ternary checkpoint")
         return load_phonon2(p)
     if cfg.get("model_type") != "parakeet_tdt":
         sys.exit(f"{p}: model_type {cfg.get('model_type')!r}, expected parakeet_tdt")
-    raw = load_file(str(p / "model.safetensors"))
     tern = None
     if (p / "ternary.json").exists():
         tern = json.loads((p / "ternary.json").read_text())
         if tern.get("format") != "thrush-ternary-v2" or tern.get("quant", {}).get("mode") != "ternary":
             sys.exit(f"unsupported ternary format: {tern.get('format')}")
     group = int(cfg.get("ternary_group_size", 128))
+    if redux_q2:
+        from parakeet_redux_q2 import pack_q2_0
+
+        if tern is None:
+            sys.exit("--quant q2_0 requires a Moondream Redux checkpoint with ternary.json")
+        if tern["quant"].get("group_size") != group:
+            sys.exit("ternary.json and config.json disagree on the Redux scale group size")
+    raw = load_file(str(p / "model.safetensors"))
+    if redux_q2:
+        modules = tern.get("quantized_modules", [])
+        q2_modules = {module["name"]: module for module in modules}
+        if not q2_modules or len(q2_modules) != len(modules):
+            sys.exit("--quant q2_0: expected a nonempty manifest of unique Redux projections")
+        packed_names = {k.removesuffix(".qweight") for k in raw if k.endswith(".qweight")}
+        missing = q2_modules.keys() - packed_names
+        if missing:
+            sys.exit(f"--quant q2_0: missing projection {min(missing)} ({len(missing)} missing)")
+        unexpected = packed_names - q2_modules.keys()
+        if unexpected:
+            sys.exit(f"--quant q2_0: projection {min(unexpected)} is not listed in ternary.json")
     enc = cfg["encoder_config"]
     d, ffd = enc["hidden_size"], enc["intermediate_size"]
 
     sd = {}
+    q2_weights = {}
     for k, t in raw.items():
         if k.endswith(".scales"):
             continue
         if k.endswith(".qweight"):
             base = k[: -len(".qweight")]
             in_f = ffd if base.endswith("linear2") else d
+            if redux_q2:
+                name = hf_to_nemo_name(base + ".weight")
+                if name is None or not name.startswith("encoder.layers."):
+                    sys.exit(f"--quant q2_0: unexpected ternary tensor {k}")
+                module = q2_modules[base]
+                if module["in_features"] != in_f or module["group_size"] != group:
+                    sys.exit(f"--quant q2_0: {base}: input dimensions or group size disagree with ternary.json")
+                if t.ndim == 0 or t.shape[0] != module["out_features"]:
+                    sys.exit(f"--quant q2_0: {base}: wrong row count for ternary.json")
+                try:
+                    q2_weights[name] = pack_q2_0(t.numpy(), raw[base + ".scales"].numpy(), in_f, group)
+                except (KeyError, ValueError) as e:
+                    sys.exit(f"--quant q2_0: {base}: {e}")
+                continue
             w = dequant_ternary(t, raw[base + ".scales"], in_f, group)
             if ".conv.pointwise_conv" in base:
                 w = w.unsqueeze(-1)  # Conv1d(k=1) layout (out, in, 1)
@@ -280,7 +316,11 @@ def load_hf(path: str) -> dict:
         n = hf_to_nemo_name(k)
         if n is not None:
             sd[n] = t
-    if tern is not None:
+    if redux_q2:
+        if q2_weights.keys() & sd.keys():
+            sys.exit("--quant q2_0: checkpoint contains both packed and dense copies of a weight")
+        print(f"  ternary: packed {len(q2_weights)} matrices as Q2_0 (group {group})")
+    elif tern is not None:
         n_tern = sum(1 for k in raw if k.endswith(".qweight"))
         print(f"  ternary: dequantised {n_tern} matrices (group {group})")
 
@@ -315,7 +355,7 @@ def load_hf(path: str) -> dict:
         "joint": {"jointnet": {"joint_hidden": int(sd["joint.pred.weight"].shape[0])}},
     }
     import yaml
-    return {"weights": sd, "config_str": yaml.safe_dump(nemo_cfg), "vocab": vocab}
+    return {"weights": sd, "q2_weights": q2_weights, "config_str": yaml.safe_dump(nemo_cfg), "vocab": vocab}
 
 
 def is_phonon2(cfg: dict) -> bool:
@@ -580,9 +620,17 @@ _FILE_TYPE_MAP: dict[str | None, gguf.LlamaFileType] = {
 def convert(nemo_path: Path | None, out_path: Path, quant: str | None = None,
             extract_dir: Path | None = None, hf: str | None = None, clean_mode: bool = False,
             meta: dict | None = None) -> None:
-    quant_type = _QUANT_TYPE_MAP.get(quant.lower()) if quant else None
-    if quant and quant_type is None:
-        sys.exit(f"Unknown --quant type '{quant}'. Choices: {list(_QUANT_TYPE_MAP)}")
+    quant_name = quant.lower() if quant else None
+    redux_q2 = quant_name == "q2_0"
+    quant_type = _QUANT_TYPE_MAP.get(quant_name)
+    if redux_q2:
+        if hf is None or clean_mode:
+            sys.exit("--quant q2_0 requires --hf with a Moondream Redux checkpoint and no --clean-mode")
+        quant_type = getattr(gguf.GGMLQuantizationType, "Q2_0", None)
+        if quant_type is None or gguf.GGML_QUANT_SIZES.get(quant_type) != (64, 18):
+            sys.exit("--quant q2_0 requires gguf-py with Q2_0 support; see docs/architecture.md")
+    elif quant and quant_type is None:
+        sys.exit(f"Unknown --quant type '{quant}'. Choices: {[*_QUANT_TYPE_MAP, 'q2_0']}")
     meta = {k: v for k, v in (meta or {}).items() if v is not None}
     # Context-Assist (F7): the Phonon-2 branch writes its own name, language, license and
     # source keys; refuse the flags there before any weights are read or a file written.
@@ -592,7 +640,7 @@ def convert(nemo_path: Path | None, out_path: Path, quant: str | None = None,
 
     if hf is not None:
         print(f"Loading: {hf}  (HF-transformers ParakeetForTDT)")
-        nemo_data = load_hf(hf)
+        nemo_data = load_hf(hf, redux_q2=redux_q2)
     elif extract_dir is not None:
         print(f"Loading: {nemo_path}  (disk extract to {extract_dir}, mmap)")
         nemo_data = load_nemo_disk(nemo_path, extract_dir)
@@ -600,6 +648,7 @@ def convert(nemo_path: Path | None, out_path: Path, quant: str | None = None,
         print(f"Loading: {nemo_path}  (in-memory, no disk extraction)")
         nemo_data = load_nemo_inmem(nemo_path)
     sd = nemo_data["weights"]
+    q2_weights = nemo_data.get("q2_weights", {})
 
     import yaml
     cfg = yaml.safe_load(nemo_data["config_str"])
@@ -659,7 +708,9 @@ def convert(nemo_path: Path | None, out_path: Path, quant: str | None = None,
         writer.add_string("general.source.url", "https://huggingface.co/" + nemo_data["source_model"])
         writer.add_string("general.source.sha256", nemo_data["source_sha256"])
         writer.add_string("general.license", nemo_data["license"])
-    writer.add_file_type(_FILE_TYPE_MAP[quant.lower() if quant else None])
+    # q2_0 is a lossless Redux pack, not a file type of the quant map: leave the default.
+    if (file_type := _FILE_TYPE_MAP.get(quant.lower() if quant else None)) is not None:
+        writer.add_file_type(file_type)
     for key, value in meta.items():
         writer.add_string(key, value)
 
@@ -828,12 +879,18 @@ def convert(nemo_path: Path | None, out_path: Path, quant: str | None = None,
     n_unmapped = 0
     layers_seen = set()
     layers_with_dw_bias = set()
-    for name in sorted(sd.keys()):
+    for name in sorted(sd.keys() | q2_weights.keys()):
         gguf_name = remap_name(name)
         if gguf_name is None:
             # remap_name already printed a warning; track for the summary.
             if not name.endswith("num_batches_tracked"):
                 n_unmapped += 1
+            continue
+        if name in q2_weights:
+            # Q2_0 blocks run along the input-channel axis. Pointwise Conv1d weights are already used as 2-D matmuls by FastConformer; a trailing kernel-size-1 axis cannot hold a quantized block.
+            writer.add_tensor(gguf_name, q2_weights[name], raw_dtype=quant_type)
+            n_written += 1
+            n_quant += 1
             continue
         t = sd[name].cpu().numpy()
         if t.dtype == np.float64:
@@ -843,7 +900,7 @@ def convert(nemo_path: Path | None, out_path: Path, quant: str | None = None,
         if is_f32_tensor(gguf_name, t.shape):
             t = t.astype(np.float32)
             n_f32 += 1
-        elif quant_type is not None:
+        elif quant_type is not None and not redux_q2:
             t = t.astype(np.float32)
             try:
                 t = gguf.quantize(t, quant_type)
@@ -914,7 +971,8 @@ def parse_args() -> argparse.Namespace:
     src.add_argument("--hf", help="HF-transformers ParakeetForTDT snapshot dir or repo id "
                                   "(e.g. moondream/parakeet-redux, FermionResearch/Phonon-2)")
     p.add_argument("--output", required=True, type=Path, help="output GGUF path")
-    p.add_argument("--quant", default=None, help="quantize linear weights (e.g. q4_k, q8_0); default: F16")
+    p.add_argument("--quant", default=None,
+                   help="quantize linear weights (q4_k, q8_0), or losslessly pack Redux with q2_0; default: F16")
     p.add_argument("--extract-dir", default=None, type=Path,
                    help="extract .nemo to this dir and load via mmap (low memory for large models)")
     p.add_argument("--clean-mode", action="store_true",

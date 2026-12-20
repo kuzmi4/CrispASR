@@ -3,6 +3,7 @@ name: Moonshine ONNX and native stream acceptance
 on:
   workflow_dispatch:
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - 'src/moonshine_onnx.*'
       - 'src/moonshine-tokenizer.*'
@@ -53,9 +54,10 @@ concurrency:
   cancel-in-progress: ${{ github.ref_type != 'tag' && (github.event_name == 'push' || github.event_name == 'pull_request') }}
 jobs:
   cpu-acceptance:
+    if: github.event.pull_request.draft != true
     uses: ./.github/workflows/heavy-cpu.yml
     with:
       script: tools/ci-heavy/pr515_acceptance.py
-      pip: numpy gguf huggingface_hub onnxruntime==1.30.0 tokenizers
+      pip: numpy gguf huggingface_hub onnxruntime==1.30.0 tokenizers==0.23.3
       timeout_minutes: '120'
     secrets: inherit

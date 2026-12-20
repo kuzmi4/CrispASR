@@ -263,3 +263,63 @@ TEST_CASE("rnnt_greedy_loop hints: the match resets between calls", "[rnnt_greed
     table_model second{{{row(4, 5.0f, 0.0f)}}};
     CHECK(ids(run(second, trie, 4.0f)) == std::vector<int>{4});
 }
+
+// ---- bias_window: the windowed loop gigaam_rnnt_decode runs ----
+
+namespace {
+
+// 2 columns x kVocab of `row()`s, tok pre-argmaxed as gigaam_joint_out does.
+std::vector<float> window_of(const std::vector<std::vector<float>>& cols, std::vector<int>& tok) {
+    std::vector<float> logits;
+    tok.clear();
+    for (const auto& col : cols) {
+        logits.insert(logits.end(), col.begin(), col.end());
+        int best_i = 0;
+        for (int v = 1; v < (int)col.size(); v++)
+            if (col[(size_t)v] > col[(size_t)best_i])
+                best_i = v;
+        tok.push_back(best_i);
+    }
+    return logits;
+}
+
+} // namespace
+
+TEST_CASE("bias_window: an empty trie leaves the window and its argmax alone", "[rnnt_greedy]") {
+    std::vector<int> tok;
+    auto logits = window_of({row(4, 1.0f, 0.5f), row(3, 2.0f, 0.5f)}, tok);
+    const auto before = logits;
+    const auto tok_before = tok;
+    core_context_bias::MatchState st;
+    core_rnnt::bias_window(Trie{}, st, logits.data(), 2, kVocab, kBlank, 4.0f, tok.data());
+    CHECK(logits == before);
+    CHECK(tok == tok_before);
+}
+
+TEST_CASE("bias_window: the bias is applied before the argmax of each column", "[rnnt_greedy]") {
+    // Column 1 has 4 at 1.0 over the continuation 2 at 0; boosted by 4 it wins.
+    std::vector<int> tok;
+    auto logits = window_of({row(4, 1.0f, 0.5f), row(4, 1.0f, 0.5f)}, tok);
+    core_context_bias::MatchState st;
+    const Trie trie = trie_of({{1, 2}}, 4.0f);
+    core_context_bias::advance(trie, st, 1); // the decoder started the form
+    core_rnnt::bias_window(trie, st, logits.data(), 2, kVocab, kBlank, 4.0f, tok.data());
+    CHECK(tok == std::vector<int>{2, 2});
+    // the biased probability of the emitted token comes from the biased column
+    CHECK(logits[(size_t)1 * kVocab + 2] == 4.0f + 4.0f);
+}
+
+TEST_CASE("bias_window: a dominated blank column is not biased", "[rnnt_greedy]") {
+    // Column 1 is a pause: blank at 2.5 leads 4 by more than the 0.5-nat default
+    // margin, so the bias on the continuation 2 never lands.
+    std::vector<int> tok;
+    auto logits = window_of({row(4, 1.0f, 0.5f), row(4, 1.0f, 2.5f)}, tok);
+    const auto col1 = row(4, 1.0f, 2.5f);
+    core_context_bias::MatchState st;
+    const Trie trie = trie_of({{1, 2}}, 4.0f);
+    core_context_bias::advance(trie, st, 1);
+    core_rnnt::bias_window(trie, st, logits.data(), 2, kVocab, kBlank, 4.0f, tok.data());
+    CHECK(tok == std::vector<int>{2, kBlank}); // column 0 is biased, column 1 is a pause
+    for (int v = 0; v < kVocab; v++)
+        CHECK(logits[(size_t)1 * kVocab + v] == col1[(size_t)v]);
+}

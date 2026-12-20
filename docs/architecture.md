@@ -272,7 +272,7 @@ never for routing). `docs/source-separation-surface.md` settled this design;
 everything below follows it.
 
 - **Source separation** (`htdemucs`, `mel-band-roformer`, `mini-bs-roformer`, `scnet`,
-  `voice-isolator`) — one mixed input
+  `voice-isolator`, `mtsidon`) — one mixed input
   → N named stems of the *user's own* audio. `CAP_SEPARATE` (bit 22),
   `--separate`, `src/core/separation_io.h`, `crispasr_separate_cli.{h,cpp}`.
   Output is one WAV per stem at the model's native rate, with **no
@@ -424,6 +424,118 @@ cosine/magnitude metric and the original failed BF16 timing diagnostics.
 No mixed-source cue alternatives or wider timestamp bound are used. The released
 source itself fails a separately retained repeated-English context stress;
 focused parity does not establish broad language accuracy.
+
+### cohere_v2
+
+Cohere Transcribe 2 (2.15B) and Transcribe 2 Nano (0.45B), HF `cohere_asr_v2`; GGUF
+arch `cohere-transcribe-v2` (`models/convert-cohere-asr-v2-to-gguf.py`), runtime
+`src/cohere_v2.cpp`. Separate from the 03-2026 `cohere` runtime, whose GGUFs are unchanged.
+
+- **Front end:** NeMo-style log-mel (128 bins, n_fft 512, hop 160, pre-emphasis 0.97,
+  per-feature z-score). Valid length is `n / hop` frames (the extractor's attention
+  mask), not the `n / hop + 1` STFT frames.
+- **Encoder:** 8x conv subsampling (SiLU), then FastConformer blocks (24 x 768 / 48 x
+  1280): pre-RMSNorm macaron SwiGLU feed-forwards (x0.5, with biases), RoPE attention
+  with per-head QK RMSNorm, conv module (GLU, depthwise k=9, BatchNorm folded at load,
+  SiLU), no per-block output norm; final RMSNorm.
+- **Decoder:** 4 / 8 layers, d=1024, GQA self-attention (8 query / 4 KV heads) with RoPE
+  and QK-norm, cross-attention with QK-norm (K/V precomputed once per chunk), SwiGLU,
+  RMSNorm, tied output head. Prompt `▁ <|startofcontext|> <|startoftranscript|> <|pnc|>
+  <|verbatim|clean|> <|lang|unklang|>`; greedy by default, `-bs N` beam search.
+- **Word timestamps:** the CTC head (encoder block 8, vocabulary derived from the
+  tokenizer and stored in the GGUF) is force-aligned on the 80 ms frames
+  (`ctc_forced_align_labels`, `src/align.cpp`); the word boundary head (block 18 / 24 +
+  log-mel, dilated GroupNorm/GELU convs) places each word's start and end on the 10 ms
+  frames around those anchors. `CRISPASR_COHERE_V2_TIMESTAMPS=ctc` uses the CTC times.
+- **Long audio:** split like the upstream feature extractor — no overlap, each chunk
+  <= 35 s ends at the quietest 100 ms window of its last 5 s; chunk times are offset by
+  the chunk's valid spectrogram length.
+- **Memory on constrained devices.** Set the environment before creating the
+  session. Start with greedy decoding and `CRISPASR_COHERE_V2_BATCH=1` for long
+  recordings. The encoder already runs one chunk at a time. On CUDA, try
+  `CRISPASR_COHERE_V2_DIRECT_CONV=1` for the encoder workspace even for single
+  chunks. `CRISPASR_COHERE_V2_CROSS_F16=1` halves cross-attention K/V storage.
+  Check speed and transcripts before enabling these options in production.
+  - `CRISPASR_COHERE_V2_CHUNK_SECONDS=N` lowers the model's maximum window.
+    For example, 15 searches for a quiet cut between 10 and 15 seconds.
+    The search covers at most half of a short window. Zero, invalid values
+    and values above the model limit leave the default unchanged. Shorter
+    windows can affect recognition and timestamps. Pair with batch size 1
+    to avoid turning a single clip into several simultaneous decoder slots.
+  - The decoder releases cross K/V and batch slots after each group.
+    `CRISPASR_COHERE_V2_TRIM=1` also discards reusable scheduler arenas and
+    single-sequence self K/V after each transcription, at the cost of fresh
+    allocation on subsequent calls. Weights and backend memory pools can
+    remain resident. These controls cannot guarantee a process VRAM ceiling.
+- **Quantization:** `ctc.*` and `wb.*` stay at source precision (upstream keeps both
+  heads in fp32).
+- **Performance options:** on CPU the matmul-only weights go to ggml's repack buffer
+  (Q4_K: ~24% faster per transcription; `CRISPASR_GGUF_REPACK=0` disables). The timestamp
+  heads run inside the encoder graph. GPU-oriented, off by default until measured on
+  Metal/CUDA: `CRISPASR_COHERE_V2_GRAPH_CACHE=1` (decoder graph reuse per KV bucket),
+  `CRISPASR_COHERE_V2_FLASH=1` (flash attention), `CRISPASR_COHERE_V2_CROSS_F16=1` (F16
+  cross K/V); a converter `--fuse` layout (one QKV / gate-up matmul) is read too. All give
+  identical transcripts on the parity clips; `CRISPASR_COHERE_V2_BENCH=1` prints stage times
+  and where a decoder step goes. Measured on Metal (M1): FLASH makes decode 2–4x slower and
+  CROSS_F16 gains nothing, so both stay off there. **Metal defaults** (the fastest measured
+  combination; each env var overrides, `0` = off): `CRISPASR_COHERE_V2_DIRECT_CONV` (subsampling
+  convs with the direct conv kernels instead of im2col: front end ~4x, encoder −25%),
+  `CRISPASR_COHERE_V2_GQA_BROADCAST` (no per-step repeat of the K/V history;
+  `core_attn::GQA_BROADCAST`; decode −10..15%), `CRISPASR_COHERE_V2_BATCH=8` (long audio: 8
+  chunks decoded at once in lockstep, greedy; decode ~3.4x). On a quiet M1: 25 s −22%, 153 s
+  −50% (Nano 28x -> 56x real time); parity identical for F16/Q8_0/Q6_K/Q5_K/Q5_0, Q4_K differs
+  in near-ties only. **CPU defaults** (x86 AVX512 VPS, 2026-11-28): DIRECT_CONV,
+  `CRISPASR_COHERE_V2_ENC_FLASH` and `CRISPASR_COHERE_V2_FUSED_GLU` together cut the Nano encoder
+  ~25-30% (25 s clip: F16 3.69 -> 2.76 s, Q4_K 2.68 -> 2.18 s); parity set F16 identical (56/58,
+  same word times), Q4_K 33/58 with CER 0.86 -> 0.48%. An F32 GGUF is no faster on CPU (encoder
+  equal to F16, decode +40%, 2x RAM). x86 Q8_0 is repacked since ggml a9441f94 (AVX2 kernels for the
+  q8_0_4x8 layout; single-thread encoder -13..15%, decode -10%; parity 56/58, CER 0.019%).
+  The CLI skips both timestamp heads when no output uses times. The OpenAI-compatible server
+  also skips them for text and default JSON requests. With timestamps enabled at startup, it runs
+  them for timestamped responses, diarization, and strict word-timestamp requirements. **CUDA** (T4, 2026-11-28): BATCH=8 and BATCH_BEAM are the default (-30% on 153 s audio, transcripts identical); DIRECT_CONV and KSTEP are slower there and stay opt-in. Vulkan is opt-in until measured. `CRISPASR_COHERE_V2_CPU_BLAS` sends the encoder's F16/F32-weight matmuls to ggml's BLAS backend: the default on Apple CPUs (Accelerate; M1 Nano 25 s F16 -66%, Q8_0 -7% more), opt-in elsewhere (x86 OpenBLAS: F16 +17%, Q8_0 -9% single-thread). On x86 with OpenBLAS (Skylake VPS, Nano 25 s, single thread) it is a loss for F16 (encoder +17%) and -9% for Q8_0; 4-thread runs were too noisy to judge, so it stays opt-in on x86. `CRISPASR_COHERE_V2_MATMUL_F32=1` (opt-in, all backends) tags the
+  weight matmuls GGML_PREC_F32 (Cohere's precision notes: the 2B SwiGLU product into the FFN down
+  projection peaks ~44k). It has no effect on CPU. On M1 Metal, the 2B F16 A/B produced identical
+  transcripts, matched two fewer boundary timestamps exactly (920/942 vs 922/942), and increased
+  median transcription latency by 5.9%. The option stays off by default.
+  `cohere-transcribe-2-q4_k-down-q5_k.gguf` is a 2B Q4_K variant that stores the FFN down
+  projections at Q5_K (about 5% larger). GRAPH_CACHE and the `--fuse` layout gain nothing on Metal.
+  The C-ABI session leaves long audio to the backend's own chunking (`session_autochunk.h`), so
+  bindings get the upstream chunk boundaries and the batched decode too.
+  `CRISPASR_COHERE_V2_BATCH_BEAM` (Metal default) decodes all `-bs N` beams in one graph per
+  step (beam KV in batch slots, reordered in-graph by a `get_rows` gather of `[0, n_past)`, one
+  shared cross K/V; `core_beam_decode::run_hf_batched`): 3.4x faster beam decode, identical for
+  F16/Q8_0. `CRISPASR_COHERE_V2_KSTEP=4` (Metal default; K greedy steps per persistent graph
+  with an in-graph argmax; the host re-checks every token, so the output equals the per-step
+  loop; 25 s −6..8%). `CRISPASR_COHERE_V2_KSTEP_PIPE` (Metal default) pipelines those blocks: the
+  next block is queued on the GPU before the host reads the current one, starting from the argmax
+  of the current block's last logits (kept on the device), so the host's Metal encoding overlaps
+  the GPU; a block whose chain the host does not confirm is dropped. Nano on an M1: decode
+  −15..21%, output byte-identical (15/15 JSON). `CRISPASR_COHERE_V2_VIEW_KV` (Metal default) drops
+  the per-step copies in decoder attention: the strided K/V cache views feed the mat-muls directly
+  (V transposed in one copy instead of two) and the single-query permutes become reshapes. Of
+  ~28 copies per step these were the slow ones (strided F16, ~70 us each serialized); decode
+  −3..11% on an M1 under load, 28/28 parity JSON byte-identical. Opt-in, kept for measurement
+  (no gain on an M1): `CRISPASR_COHERE_V2_FUSED_QKV=1` / `CRISPASR_COHERE_V2_FUSED_GATE_UP=1`
+  stack the decoder's Q/K/V and FFN gate/up weights at load time (550 → 495 Metal dispatches per
+  4-step block; decode +3%/0% at low load, noise-level under load: the separate mat-vecs already
+  overlap). FUSED_QKV is byte-identical (28/28 JSON); FUSED_GATE_UP changes token p / word times
+  through the SwiGLU kernel (28/28 same text, 3/28 identical JSON).
+  `CRISPASR_METAL_Q8_0_NSG={1,2,4,8}` (ggml-metal, all models) sets the simdgroups of the Q8_0
+  mat-vec kernel (default 4): every value tried was slower in an isolated mat-vec benchmark (2:
+  −10%, 8: −30% throughput) and it changes the summation order (same text, 2–4/28 identical JSON).
+  The rows per simdgroup (`N_R0_Q8_0`) are a compile-time kernel parameter: 1, 4 and 8 were also
+  slower; not a runtime knob. `CRISPASR_COHERE_V2_KSTEP_BATCH=8` (Metal default) does the same for the
+  batched long-audio decode, byte-identical, decode ~−12%. Opt-in: `CRISPASR_COHERE_V2_STEP_CACHE=1` (persistent single-token graph
+  per 16-key KV bucket, `core_step_cache`),
+  `CRISPASR_COHERE_V2_FUSED_GLU=1` (one `ggml_siglu_swapped`; needs the ggml Metal SIGLU kernel),
+  `CRISPASR_COHERE_V2_ENC_FLASH=1` (no gain on Metal).
+  `CRISPASR_SCHED_PROFILE=sections` gives per-block GPU time (the per-node profile mostly
+  measures forced syncs on Metal).
+- **Parity:** `tools/cohere_v2_parity.py` (checkpoint parity set + extra clips),
+  `crispasr-diff cohere_v2` against `tools/reference_backends/cohere_v2.py` (an
+  independent torch reference). The contract is `tools/cohere_v2_parity_manifest.json`:
+  per GGUF sha256, pinned parity set and backend, the gates and every transcript's hash
+  (`--manifest ... --gguf-dir DIR` checks, `--record --reason` re-records).
 
 ### Canary
 
@@ -1155,6 +1267,19 @@ block is its own ggml graph so peak memory is one block's activations.
 Offline rendering follows upstream `enhance()` (8 s windows, 2 s linear
 crossfade, last window reaching back). See [the model guide](voice-isolator.md).
 
+### mtsidon
+
+SaruLab MT-Sidon (weights CC-BY-NC-4.0) restores every speaker of a
+conversation into a separate 24 kHz track. `src/mt_sidon.{h,cpp}` runs
+`nemotron3-diar` for the speaker activities and then, per speaker, the graphs of
+the [sidon](#sidon) runtime: the w2v-BERT encoder with 24 layers and two
+activity-gated speaker kernels at its input, a readout to 32 standardized
+latents per 20 ms, and the DAC decoder with four blocks (24 kHz, 480 samples per
+frame). Speaker selection, the 30 s window plan and the latent join for long
+recordings are model-free in `src/core/mt_sidon_plan.h`. Unlike Sidon's, the
+filter bank sees the waveform in [-1, 1] and normalizes with 1e-5. See
+[the model guide](mt-sidon.md).
+
 ### piano-transcription
 
 `ByteDance/Kong piano_transcription_inference` (Apache-2.0) — CRNN-based piano
@@ -1853,8 +1978,108 @@ Russian. An explicit `--punc-model` still applies.
 Env gates: `CRISPASR_GIGAAM_BENCH=1` (per-stage timings),
 `CRISPASR_GIGAAM_DEBUG=1`, `CRISPASR_GIGAAM_FLASH=1` (flash attention in
 the encoder — opt-in until it has its own A/B),
-`CRISPASR_GIGAAM_FORCE_SCALAR=1` (scalar LSTM/joint instead of cblas),
+`CRISPASR_GIGAAM_FORCE_SCALAR=1` (scalar LSTM/joint/CTC kernels instead of
+the SIMD ones or cblas — same bits as SIMD, an A/B switch),
 `CRISPASR_GIGAAM_QUANT_ALL=1` (quantize the heads too).
+
+#### GigaAM-v4 (Zapformer)
+
+ai-sage/GigaAM-v4 — Russian + English ASR on the same runtime. The mel and
+both head kinds are v3's; the encoder is new. A GGUF with
+`gigaam.encoder_type = "zapformer"` takes the Zapformer path (no key = v3
+Conformer). The HF checkpoints carry two heads, `e2e` (punctuation, casing,
+ITN) and `raw` (lowercase, unpunctuated), each with its own tokenizer; the
+converter (`models/convert-gigaam-v4-to-gguf.py`) writes one head per GGUF,
+so decoding, the C ABI and the diff harness are unchanged.
+
+| revision | head | vocabulary | output |
+|---|---|---|---|
+| `rnnt` | `e2e` RNN-T | SentencePiece 1024 | punctuation + casing + ITN |
+| `rnnt` | `raw` RNN-T | SentencePiece 1024 | lowercase, unpunctuated |
+| `ctc` | `e2e` CTC | 145 characters | punctuation + casing |
+| `ctc` | `raw` CTC | 60 characters | lowercase, unpunctuated |
+
+```
+log-mel → causal Conv2d frontend (time = height, mel = width):
+            pad(mel ±1, time 2 left) → Conv2d 1→16 → SiLU
+            → Conv2d 16→32 s2 → SiLU → Conv2d 32→64 s2 → SiLU
+            → ConvNeXt (causal dw 3x3 → 1x1 64→192 → SiLU → 1x1 → +x)
+            → flatten (c·15 + f) → Linear 960→768               (4x, 40 ms)
+        → 3 Zapformer stacks: 4 x 768 (12 heads), 11 x 1024 (16 heads) on
+          frame PAIRS (1536-wide input), 4 x 768 (12 heads)
+        → RmsNorm (no weight: x·scale/sqrt(mean(x²)+eps²))
+        → v3's CTC / RNN-T heads
+```
+
+What differs from the v3 block, from `modeling_gigaam.py`:
+
+- **Stacks with a bypass.** A stack projects its input with an
+  `OrthogonalLinear` (no bias; the weight is used scaled by `in^-0.5 / 0.3`),
+  sums `residual_scales[i]` × every layer output into a bypass, and returns
+  `input + proj^T(bypass)` — the same matrix transposed. The transposed copy
+  is its own tensor (`proj_t.weight`) so the quantizer treats it as any
+  other matrix; the scale is applied at runtime, not baked into the
+  weights. `input_scale`, `residual_scales` and the final norm's `scale` /
+  `eps` are trained scalars read from the checkpoint.
+- **Layer.** `x = x0 + FF1(x0)` (no pre-norm, no ½). Queries and keys come
+  from `RMSNorm(x0)` — the layer INPUT — values and two sigmoid gates from
+  the FF1 output: `v·σ(g_in)` is attended, the result is multiplied by
+  `σ(g_out)`. RoPE is applied to q and k after the projection, with
+  interleaved pairs (`GGML_ROPE_TYPE_NORMAL`, not v3's NEOX), base 10000,
+  positions restarting at 0 on every stack. The outer stacks then run a
+  convolution module (`u, gate = in(x)`; depthwise k=5 over `u` plus the
+  mean of `u` over the chunk times a learned vector; `·σ(gate)`; SiLU;
+  Linear) and FF2; the middle stack has neither. The layer output is
+  `RMSNorm(x0 + 0.25·(x − x0))`.
+- **Odd frame counts.** The middle stack needs an even number of frames, so
+  an odd count gets one zero frame. That frame is not an attention key, is
+  zeroed before the depthwise convolution and the mean (whose denominator is
+  the number of real frames) and before the frame pairing, and is dropped at
+  the end — the encoder output keeps it and the caller reads the first
+  `T_enc` frames.
+
+`gigaam_n_layers()` returns the number of stacks for v4, and
+`gigaam_run_encoder_dump()` captures the frontend output and each stack's
+output, so `crispasr-diff gigaam` compares v4 per stack.
+
+#### GigaAM-Multilingual-v2
+
+ai-sage/GigaAM-Multilingual-v2 — 21 languages (ru en kk ky uz be fr es ba ka
+hy ro tk az tg de it nl pl pt tt), RNN-T `e2e` / `raw` heads (SentencePiece
+4026 / 2026), converted by the same `models/convert-gigaam-v4-to-gguf.py`
+(`--revision rnnt`). It is the v4 encoder grown (stacks 7 x 1024, 12 x 1280
+on frame pairs, 6 x 1024; 64-wide heads; frontend channels 16/64/128; a
+convolution module and FF2 in every stack, kernel 3 in the middle one) with
+three additions, read off `modeling_gigaam.py` of that repo:
+
+- **Shifted Swish.** The config has no `activation`, so the constructor
+  default "swish" applies: `SwishL(x) = silu(0.6395·x − 2.0870) − 0.0210·x +
+  0.2303` in the ConvNeXt block, `SwishR(x) = silu(0.6832·x − 0.3160) −
+  0.0129·x + 0.1332` everywhere else. The GGUF says
+  `gigaam.zap.activation = "swish"`; without the key it is SiLU, so v4 GGUFs
+  are unchanged.
+- **Language input.** A hint becomes a weight vector over 32 slots (slot 0 =
+  `auto`, slot i + 1 = language i): one language gets weight 1, a mixture
+  such as `ru-en` splits it equally. The embedding is that vector times a
+  32 x 128 table, computed on the host per hint. It conditions the encoder
+  twice: **FiLM** after layers 3, 7, 11, 15, 19, 23 (global index across the
+  stacks, before the stack's bypass sum), `x·(1 + γ) + β` with
+  `[γ; β] = W·emb + b`; and **late fusion** after the final RmsNorm,
+  `enc + Linear(ReLU(Linear([enc ; emb])))` (1152 → 2048 → 1024), which is
+  what the heads see. Tensors: `lang.embedding.weight`, `lang.film.<layer>.*`,
+  `lang.fusion.{in,out}.*`, all F32; codes in `gigaam.lang.codes`.
+- **Decoding** emits at most 3 symbols per frame (`max_symbols_per_step`,
+  `gigaam.max_symbols`), against 10 for v3 / v4.
+
+The hint is `-l` in the CLI (`auto` by default, which is the model's own
+slot, so no external language ID runs), the per-call or sticky language of a
+session, or the request's `language` on the server. Parts are
+case-insensitive and `kz` is the checkpoint's alias of `kk`. A part after the
+first that is not a language of the checkpoint but looks like a region
+subtag (two letters or three digits) is dropped — `en-US` means `en`,
+`pt-BR` means `pt`, `es-419` means `es` — where `modeling_gigaam.py` would
+raise; a region that is also a language code (`fr-be`, `ru-kz`) stays a
+mixture, as in the reference. Any other unknown code is an error.
 
 ### paraformer
 
@@ -2394,12 +2619,17 @@ stock parakeet-tdt-0.6b-v3 architecture, published in transformers'
   symmetric Hann 400);
 - it takes the vocabulary from `tokenizer.json`.
 
-**redux** stores its encoder linears as base-3 packed ternary codes: five
-codes per byte, least-significant digit first, with `w = scale · (code − 1)`
-per group. The converter unpacks them exactly, so the GGUF holds ordinary
-F16/Q8_0/Q4_K weights. The reference is transformers' `ParakeetForTDT`
-(`tools/reference_backends/parakeet_hf.py`), with moondream's Photon runtime
-as an independent transcript check.
+**Redux** stores its encoder projections as base-3 packed ternary codes: five codes per byte, least-significant digit first, with `w = scale · (code − 1)` per group. With `--quant q2_0`, the converter preserves those codes and FP16 scales in standard ggml `Q2_0` blocks. A 128-weight source group becomes two 64-weight blocks with the same scale. The remaining tensors use the converter's existing F16/F32 rules.
+
+Use the original [`moondream/parakeet-redux`](https://huggingface.co/moondream/parakeet-redux) checkpoint (repository ID or a local snapshot with `ternary.json`). The converter needs a `gguf-py` build with `Q2_0` support; if your installed version lacks it, install from the following llama.cpp revision:
+
+```sh
+python -m pip install "gguf @ https://github.com/ggml-org/llama.cpp/archive/9b4a75c47316f83f3d14ab8ac1189d9f459b7c26.tar.gz#subdirectory=gguf-py"
+python models/convert-parakeet-to-gguf.py --hf moondream/parakeet-redux --quant q2_0 --output parakeet-redux-q2_0.gguf
+crispasr -m parakeet-redux-q2_0.gguf -f speech.wav
+```
+
+The resulting `parakeet` GGUF uses the normal model loading and inference path. The reference is transformers' `ParakeetForTDT` (`tools/reference_backends/parakeet_hf.py`), with Moondream's Photon runtime as an independent transcript check.
 
 
 ### fluid-speech-pro

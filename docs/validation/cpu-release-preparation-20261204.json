@@ -1,0 +1,559 @@
+{
+  "source": "c0f125b7b7fa05d2af2cc65b81c02a1d5da7ac38",
+  "observed_at": "2026-12-04T06:55:50.131150+00:00",
+  "version_file": "0.8.55",
+  "proposed_release": "0.8.56 DRAFT",
+  "source_commits_since_v0855": 117,
+  "published": false,
+  "new_model_ports_started": false,
+  "gpu_proof": false,
+  "cuda_attempt": {
+    "kernel_slug": "crispasr-whisper-padding-cuda-v1",
+    "provider_version": 2,
+    "last_observed_status": "QUEUED",
+    "status_scope": "Fresh bounded official status read on continuation; QUEUED/failureMessage null, no new submission.",
+    "last_observed_at": "2026-12-04T07:04:04.711990+00:00"
+  },
+  "local_checks": {
+    "pure_acceptance_controls": {
+      "passed": 8,
+      "failed": 0,
+      "scope": "Pure synthetic/log predicate and local execution guard; not native/runtime proof"
+    },
+    "privacy": {
+      "passed": 5,
+      "skipped": 0
+    },
+    "python_syntax": "PASS",
+    "diff_check": "PASS",
+    "native_build": "UNRUN locally",
+    "models": "UNRUN locally",
+    "package_startup": "PASS: archived CLI --version/--help, quantizer expected no-argument usage; no model executed, fresh cgroup<=3.8GiB and projected>=1GiB reserve"
+  },
+  "source_hashes": {
+    "tools/ci-heavy/server_disconnect_acceptance.py": "54cfe739e80ee179ecf4f99357f1fcc2dbe61ce0ea242a07a164a9c7b090030d",
+    "tests/test_server_disconnect_acceptance_controls.py": "3278dc1764fd67cb6bbe4d0ae69477d249583fc84742b54dde2a5cf3aa0da2d8",
+    "tests/CMakeLists.txt": "56fb30e88d4f3b5108837def2588bf757c86a5f692e1258968d58191661e6a88"
+  },
+  "hosted_runs": {
+    "acceptance": {
+      "id": 47284854658,
+      "url": "https://github.com/CrispStrobe/CrispASR/actions/runs/47284854658",
+      "head": "c0f125b7b7fa05d2af2cc65b81c02a1d5da7ac38",
+      "jobs": [
+        {
+          "name": "run",
+          "id": 144878952771,
+          "status": "queued",
+          "conclusion": null,
+          "runner_id": 0,
+          "runner_name": "",
+          "steps": 0
+        }
+      ],
+      "runtime_acceptance": "UNRUN at queued snapshot",
+      "terminal_conclusion": "failure",
+      "actual_result": {
+        "native_build": "PASS",
+        "speaker_labels_ctest": "1/1 PASS",
+        "harness_error": "New CTest summary omits redundant zero-failure clause; old regex rejected actual passing test",
+        "model_downloads": "UNRUN",
+        "http_cases": [],
+        "artifact_id": 15819367591,
+        "artifact_zip_sha256_metadata": "daf5aeeabfca669918b793274df489f718d82d74af4cc2886f7de311883e5ba5"
+      }
+    },
+    "linux_package_dry_run": {
+      "id": 47284943826,
+      "url": "https://github.com/CrispStrobe/CrispASR/actions/runs/47284943826",
+      "head": "c0f125b7b7fa05d2af2cc65b81c02a1d5da7ac38",
+      "inputs": {
+        "only": "build-linux",
+        "tag": ""
+      },
+      "jobs": [
+        {
+          "name": "validate-glint-fresh",
+          "id": 144879248542,
+          "status": "queued",
+          "conclusion": null,
+          "runner_id": null,
+          "runner_name": null,
+          "steps": 0
+        },
+        {
+          "name": "validate-version",
+          "id": 144879248973,
+          "status": "queued",
+          "conclusion": null,
+          "runner_id": null,
+          "runner_name": null,
+          "steps": 0
+        },
+        {
+          "name": "build-linux",
+          "id": 144879249004,
+          "status": "queued",
+          "conclusion": null,
+          "runner_id": null,
+          "runner_name": null,
+          "steps": 0
+        },
+        {
+          "name": "build-libs-linux-x86_64",
+          "id": 144879250484,
+          "status": "completed",
+          "conclusion": "skipped",
+          "runner_id": null,
+          "runner_name": null,
+          "steps": 0
+        },
+        {
+          "name": "build-libs-linux-x86_64-cuda",
+          "id": 144879250556,
+          "status": "completed",
+          "conclusion": "skipped",
+          "runner_id": null,
+          "runner_name": null,
+          "steps": 0
+        },
+        {
+          "name": "build-libs-windows-x86_64-cpu-legacy",
+          "id": 144879250583,
+          "status": "completed",
+          "conclusion": "skipped",
+          "runner_id": null,
+          "runner_name": null,
+          "steps": 0
+        },
+        {
+          "name": "build-linux-arm64",
+          "id": 144879250585,
+          "status": "completed",
+          "conclusion": "skipped",
+          "runner_id": null,
+          "runner_name": null,
+          "steps": 0
+        },
+        {
+          "name": "build-libs-linux-x86_64-hip",
+          "id": 144879250602,
+          "status": "completed",
+          "conclusion": "skipped",
+          "runner_id": null,
+          "runner_name": null,
+          "steps": 0
+        },
+        {
+          "name": "build-python-linux-arm64",
+          "id": 144879250603,
+          "status": "completed",
+          "conclusion": "skipped",
+          "runner_id": null,
+          "runner_name": null,
+          "steps": 0
+        },
+        {
+          "name": "build-macos-x86_64",
+          "id": 144879250666,
+          "status": "completed",
+          "conclusion": "skipped",
+          "runner_id": null,
+          "runner_name": null,
+          "steps": 0
+        },
+        {
+          "name": "build-libs-linux-x86_64-avx512",
+          "id": 144879250675,
+          "status": "completed",
+          "conclusion": "skipped",
+          "runner_id": null,
+          "runner_name": null,
+          "steps": 0
+        },
+        {
+          "name": "build-macos",
+          "id": 144879250681,
+          "status": "completed",
+          "conclusion": "skipped",
+          "runner_id": null,
+          "runner_name": null,
+          "steps": 0
+        },
+        {
+          "name": "build-wasm",
+          "id": 144879250694,
+          "status": "completed",
+          "conclusion": "skipped",
+          "runner_id": null,
+          "runner_name": null,
+          "steps": 0
+        },
+        {
+          "name": "build-linux-cpu-legacy",
+          "id": 144879250710,
+          "status": "completed",
+          "conclusion": "skipped",
+          "runner_id": null,
+          "runner_name": null,
+          "steps": 0
+        },
+        {
+          "name": "build-python-linux",
+          "id": 144879250743,
+          "status": "completed",
+          "conclusion": "skipped",
+          "runner_id": null,
+          "runner_name": null,
+          "steps": 0
+        },
+        {
+          "name": "build-windows-cpu-legacy",
+          "id": 144879250745,
+          "status": "completed",
+          "conclusion": "skipped",
+          "runner_id": null,
+          "runner_name": null,
+          "steps": 0
+        },
+        {
+          "name": "build-libs-linux-arm64",
+          "id": 144879250799,
+          "status": "completed",
+          "conclusion": "skipped",
+          "runner_id": null,
+          "runner_name": null,
+          "steps": 0
+        },
+        {
+          "name": "build-libs-windows-x86_64",
+          "id": 144879250801,
+          "status": "completed",
+          "conclusion": "skipped",
+          "runner_id": null,
+          "runner_name": null,
+          "steps": 0
+        },
+        {
+          "name": "build-libs-linux-x86_64-vulkan",
+          "id": 144879250850,
+          "status": "completed",
+          "conclusion": "skipped",
+          "runner_id": null,
+          "runner_name": null,
+          "steps": 0
+        },
+        {
+          "name": "build-windows-cuda13",
+          "id": 144879250974,
+          "status": "completed",
+          "conclusion": "skipped",
+          "runner_id": null,
+          "runner_name": null,
+          "steps": 0
+        },
+        {
+          "name": "build-linux-x86_64-avx512",
+          "id": 144879250988,
+          "status": "completed",
+          "conclusion": "skipped",
+          "runner_id": null,
+          "runner_name": null,
+          "steps": 0
+        },
+        {
+          "name": "build-libs-macos-arm64",
+          "id": 144879251010,
+          "status": "completed",
+          "conclusion": "skipped",
+          "runner_id": null,
+          "runner_name": null,
+          "steps": 0
+        },
+        {
+          "name": "build-xcframework",
+          "id": 144879251035,
+          "status": "completed",
+          "conclusion": "skipped",
+          "runner_id": null,
+          "runner_name": null,
+          "steps": 0
+        },
+        {
+          "name": "build-linux-x86_64-vulkan",
+          "id": 144879251125,
+          "status": "completed",
+          "conclusion": "skipped",
+          "runner_id": null,
+          "runner_name": null,
+          "steps": 0
+        },
+        {
+          "name": "build-linux-x86_64-hip",
+          "id": 144879251140,
+          "status": "completed",
+          "conclusion": "skipped",
+          "runner_id": null,
+          "runner_name": null,
+          "steps": 0
+        },
+        {
+          "name": "build-android-arm64",
+          "id": 144879251176,
+          "status": "completed",
+          "conclusion": "skipped",
+          "runner_id": null,
+          "runner_name": null,
+          "steps": 0
+        },
+        {
+          "name": "build-windows-cuda",
+          "id": 144879251187,
+          "status": "completed",
+          "conclusion": "skipped",
+          "runner_id": null,
+          "runner_name": null,
+          "steps": 0
+        },
+        {
+          "name": "build-libs-linux-arm64-cuda",
+          "id": 144879251263,
+          "status": "completed",
+          "conclusion": "skipped",
+          "runner_id": null,
+          "runner_name": null,
+          "steps": 0
+        },
+        {
+          "name": "build-libs-windows-x86_64-cuda",
+          "id": 144879251284,
+          "status": "completed",
+          "conclusion": "skipped",
+          "runner_id": null,
+          "runner_name": null,
+          "steps": 0
+        },
+        {
+          "name": "build-libs-windows-x86_64-vulkan",
+          "id": 144879251311,
+          "status": "completed",
+          "conclusion": "skipped",
+          "runner_id": null,
+          "runner_name": null,
+          "steps": 0
+        }
+      ],
+      "candidate_assets": "PASS: artifact15816454815, independent static/dependency/notice/CLI-startup audit passed. This is v0.8.55 sourcec0f dry-run archive, not published v0.8.56.",
+      "latest_run_status": "queued",
+      "latest_job_snapshot": [
+        {
+          "completedAt": "0001-01-01T00:00:00Z",
+          "conclusion": "",
+          "databaseId": 144879248542,
+          "name": "validate-glint-fresh",
+          "startedAt": "2026-12-04T06:54:09Z",
+          "status": "queued",
+          "steps": [],
+          "url": "https://github.com/CrispStrobe/CrispASR/actions/runs/47284943826/job/144879248542"
+        },
+        {
+          "completedAt": "0001-01-01T00:00:00Z",
+          "conclusion": "",
+          "databaseId": 144879248973,
+          "name": "validate-version",
+          "startedAt": "2026-12-04T06:54:09Z",
+          "status": "queued",
+          "steps": [],
+          "url": "https://github.com/CrispStrobe/CrispASR/actions/runs/47284943826/job/144879248973"
+        },
+        {
+          "completedAt": "0001-01-01T00:00:00Z",
+          "conclusion": "",
+          "databaseId": 144879249004,
+          "name": "build-linux",
+          "startedAt": "2026-12-04T07:00:09Z",
+          "status": "in_progress",
+          "steps": [
+            {
+              "completedAt": "2026-12-04T07:00:11Z",
+              "conclusion": "success",
+              "name": "Set up job",
+              "number": 1,
+              "startedAt": "2026-12-04T07:00:10Z",
+              "status": "completed"
+            },
+            {
+              "completedAt": "2026-12-04T07:00:20Z",
+              "conclusion": "success",
+              "name": "Run actions/checkout@v6",
+              "number": 2,
+              "startedAt": "2026-12-04T07:00:11Z",
+              "status": "completed"
+            },
+            {
+              "completedAt": "2026-12-04T07:00:37Z",
+              "conclusion": "success",
+              "name": "Install deps",
+              "number": 3,
+              "startedAt": "2026-12-04T07:00:20Z",
+              "status": "completed"
+            },
+            {
+              "completedAt": "0001-01-01T00:00:00Z",
+              "conclusion": "",
+              "name": "Build",
+              "number": 4,
+              "startedAt": "2026-12-04T07:00:37Z",
+              "status": "in_progress"
+            },
+            {
+              "completedAt": "0001-01-01T00:00:00Z",
+              "conclusion": "",
+              "name": "Package",
+              "number": 5,
+              "startedAt": "0001-01-01T00:00:00Z",
+              "status": "pending"
+            },
+            {
+              "completedAt": "0001-01-01T00:00:00Z",
+              "conclusion": "",
+              "name": "Run actions/upload-artifact@v4",
+              "number": 6,
+              "startedAt": "0001-01-01T00:00:00Z",
+              "status": "pending"
+            },
+            {
+              "completedAt": "0001-01-01T00:00:00Z",
+              "conclusion": "",
+              "name": "Attach crispasr-linux-x86_64.tar.gz to release",
+              "number": 7,
+              "startedAt": "0001-01-01T00:00:00Z",
+              "status": "pending"
+            },
+            {
+              "completedAt": "0001-01-01T00:00:00Z",
+              "conclusion": "",
+              "name": "Post Run actions/checkout@v6",
+              "number": 14,
+              "startedAt": "0001-01-01T00:00:00Z",
+              "status": "pending"
+            }
+          ],
+          "url": "https://github.com/CrispStrobe/CrispASR/actions/runs/47284943826/job/144879249004"
+        }
+      ],
+      "terminal_conclusion": "success",
+      "independent_audit": {
+        "source": "c0f125b7b7fa05d2af2cc65b81c02a1d5da7ac38",
+        "run": 47284943826,
+        "artifact_id": 15816454815,
+        "artifact_zip_digest_metadata": "sha256:652b77f8e4459972f108b798505fc313c62d57cec99af79fb29f5d9083e17edc",
+        "archive_sha256": "c5c31ab3ef05fba9414821d03c8b65e5202959e4af0e3f6e8a078a1c858733cf",
+        "admission_memory_current": 1963671552,
+        "process_virtual_limit": 536870912,
+        "headroom_projected_bytes": 2868166656,
+        "host_isa": {
+          "avx2": true,
+          "fma": true,
+          "f16c": true
+        },
+        "files": {
+          "LICENSE": {
+            "bytes": 1184,
+            "sha256": "aa918fb53ff1948e12cdae8136e045210fb6db222a1f6f0c14bad48e6de2100e",
+            "symlink": false
+          },
+          "THIRD_PARTY_NOTICES.txt": {
+            "bytes": 53350,
+            "sha256": "57ce6c4c433489e76ed9e85b425a1f085a2e3d126d628dc60f9e4d4303b18ae0",
+            "symlink": false
+          },
+          "crispasr": {
+            "bytes": 33415040,
+            "sha256": "f2556427ad2b357fafd6f9d955015ba6b7c89eb0efc4df7d0a11ead7cb650394",
+            "symlink": false
+          },
+          "crispasr-quantize": {
+            "bytes": 29746328,
+            "sha256": "dc255faf7128602598565e36c74ef621711a00e8189fa4a8ab58bae2aa05aade",
+            "symlink": false
+          },
+          "libc2pa_c.so": {
+            "bytes": 22118968,
+            "sha256": "903a9d66ac448ef488e3129a5e41807fe849c9d0384623c8881bb7223b683ba8",
+            "symlink": false
+          },
+          "libgfortran.so.5": {
+            "bytes": 3041224,
+            "sha256": "1f88b664f788e688d0999b6ef01a0e92afdf2bcfe9955ff0d34447ce86b54624",
+            "symlink": false
+          },
+          "libgomp.so.1": {
+            "bytes": 317376,
+            "sha256": "4427bcbbc6faac6eaa4e8906ea4668e1615c9cfdff442549a8f5b49c3639217f",
+            "symlink": false
+          },
+          "libopenblas.so.0": {
+            "bytes": 38433296,
+            "sha256": "a8bd40c188fa20362bc1d5728a21370211c5203ddb7d689ebffe8aae0c57eb0a",
+            "symlink": false
+          },
+          "libquadmath.so.0": {
+            "bytes": 293488,
+            "sha256": "aae16e635cf513d7cb1a809b26d7b544a05b44558da271ccc4def7240a295bd4",
+            "symlink": false
+          }
+        },
+        "commands": [
+          {
+            "label": "dependency-audit",
+            "returncode": 0
+          },
+          {
+            "label": "cli-version",
+            "returncode": 0
+          },
+          {
+            "label": "cli-help",
+            "returncode": 0
+          },
+          {
+            "label": "quantizer-usage",
+            "returncode": 1,
+            "expected_returncode": 1,
+            "scope": "Expected no-argument usage path of actual examples/crispasr-quantize target; no model loaded or quantized"
+          }
+        ],
+        "model_execution": false,
+        "cuda_proof": false,
+        "notices_exact_source_match": true,
+        "help_has_no_speaker_labels": true,
+        "complete": true,
+        "retained_audit_error": "Initial assertion expected examples/quantize legacy usage; actual package uses examples/crispasr-quantize/main.cpp. Raw first output preserved; corrected check records actual rc1/current usage. No loader failure demonstrated."
+      },
+      "publication": "Attach/Create Release/Set release notes skipped; no release published"
+    }
+  },
+  "blocker": "Corrected exact-source HTTP acceptance47345251383 awaits runner; no actual cancellation/model proof yet. CUDA version2 remains unproven at prior QUEUED readback. Other platform/wheel/final tag-target gates UNRUN.",
+  "next_action": "Read corrected existing run terminal result, preserve failure/raw proof, require all five real HTTP cases. Retain successful Linux artifact without rebuild. No unchanged retry, duplicate GPU run, model port or publication.",
+  "followup_observed_at": "2026-12-04T07:05:32.773818+00:00",
+  "terminal_observed_at": "2026-12-04T13:37:08.032347+00:00",
+  "corrected_acceptance": {
+    "id": 47345251383,
+    "url": "https://github.com/CrispStrobe/CrispASR/actions/runs/47345251383",
+    "head": "f0b18d9f1a49df9adad01f4dfb4b98fcf76cf8c1",
+    "status": "queued",
+    "change": "Only CTest result-summary parser accepts both actual formats; zero/nonpassing/missing summaries still rejected; checked subprocess rc unchanged",
+    "prior_runtime_source_hashes_unchanged": true,
+    "pure_controls": {
+      "passed": 11,
+      "failed": 0
+    },
+    "privacy": {
+      "passed": 5,
+      "skipped": 0
+    },
+    "http_acceptance": "UNRUN pending worker",
+    "worker_sha256": "ba1badf8c90bbd5d3a16b793debf40ecc0089423fd709d2f93b7cd3c0ae3d525"
+  }
+}

@@ -7,6 +7,7 @@
 
 #include "crispasr_model_registry.h"
 
+#include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -214,6 +215,8 @@ TEST_CASE("registry: non-permissive supported weights carry policy metadata", "[
         {"orpheus", "llama3.2", true},
         {"omnivoice", "omnivoice-terms", true},
         {"supertonic", "OpenRAIL-M", true},
+        {"oruk-fourier-2b", "CC-BY-NC-4.0", true},
+        {"mtsidon", "CC-BY-NC-4.0", true},
     };
     for (const auto& c : cases) {
         CrispasrRegistryEntry e;
@@ -286,6 +289,97 @@ TEST_CASE("registry: the Breeze TTS 2 non-commercial gate actually blocks", "[un
     // sentence, the gate would silently stop firing while the prose still read
     // as restrictive.
     REQUIRE_FALSE(crispasr_license_requires_acceptance("apache-2.0 (not other, despite the word other here)"));
+}
+
+TEST_CASE("registry: the oruk-fourier-2b non-commercial gate actually blocks", "[unit][registry][license]") {
+    CrispasrRegistryEntry e;
+    REQUIRE(crispasr_registry_lookup("oruk-fourier-2b", e));
+    REQUIRE(std::string(e.license).find("NON-COMMERCIAL") != std::string::npos);
+    REQUIRE(std::string(e.license).find("oruk/oruk-fourier-2b") != std::string::npos);
+    REQUIRE(crispasr_license_requires_acceptance(e.license));
+
+    // The bundle -m auto reads must agree, or the gate is decorative.
+    CrispasrRegistryBundle bundle;
+    REQUIRE(crispasr_registry_default_bundle("oruk-fourier-2b", bundle));
+    REQUIRE(bundle.requires_license_acceptance);
+
+    // Blocks without acceptance, opens with the exact tag.
+#ifdef _WIN32
+    _putenv_s("CRISPASR_ACCEPT_LICENSE", "");
+#else
+    unsetenv("CRISPASR_ACCEPT_LICENSE");
+#endif
+    REQUIRE_FALSE(crispasr_license_accepted(e.license, ""));
+    REQUIRE_FALSE(crispasr_license_accepted(e.license, "apache-2.0"));
+    REQUIRE(crispasr_license_accepted(e.license, "cc-by-nc-4.0"));
+
+    // Pinned to the published revision, never a moving branch.
+    const std::string url = e.url;
+    REQUIRE(url.find("/resolve/main/") == std::string::npos);
+    const auto at = url.find("/resolve/");
+    REQUIRE(at != std::string::npos);
+    const std::string rev = url.substr(at + 9, url.find('/', at + 9) - (at + 9));
+    REQUIRE(rev.size() == 40);
+    REQUIRE(rev.find_first_not_of("0123456789abcdef") == std::string::npos);
+    REQUIRE(e.filename == "oruk-fourier-2b-q4_k.gguf");
+}
+
+TEST_CASE("registry: odesa-1-mini is permissive and pinned", "[unit][registry]") {
+    CrispasrRegistryEntry e;
+    REQUIRE(crispasr_registry_lookup("odesa-1-mini", e));
+    REQUIRE(e.filename == "odesa-1-mini-q4_k.gguf");
+
+    // Apache-2.0: -m auto must not ask for a licence acceptance.
+    CrispasrRegistryBundle bundle;
+    REQUIRE(crispasr_registry_default_bundle("odesa-1-mini", bundle));
+    REQUIRE_FALSE(bundle.requires_license_acceptance);
+
+    // Pinned to the published revision, never a moving branch.
+    const std::string url = e.url;
+    REQUIRE(url.find("https://huggingface.co/cstr/odesa-1-mini-GGUF/resolve/") == 0);
+    REQUIRE(url.find("/resolve/main/") == std::string::npos);
+    const auto at = url.find("/resolve/");
+    const std::string rev = url.substr(at + 9, url.find('/', at + 9) - (at + 9));
+    REQUIRE(rev.size() == 40);
+    REQUIRE(rev.find_first_not_of("0123456789abcdef") == std::string::npos);
+}
+
+TEST_CASE("registry: thewhisper is permissive and pinned", "[unit][registry]") {
+    CrispasrRegistryEntry e;
+    REQUIRE(crispasr_registry_lookup("thewhisper", e));
+    REQUIRE(e.filename == "thewhisper-large-v3-turbo-q4_k.bin");
+
+    // CC-BY-4.0: -m auto must not ask for a licence acceptance.
+    CrispasrRegistryBundle bundle;
+    REQUIRE(crispasr_registry_default_bundle("thewhisper", bundle));
+    REQUIRE_FALSE(bundle.requires_license_acceptance);
+
+    // Pinned to the published revision, never a moving branch.
+    const std::string url = e.url;
+    REQUIRE(url.find("https://huggingface.co/cstr/thewhisper-large-v3-turbo-GGML/resolve/") == 0);
+    REQUIRE(url.find("/resolve/main/") == std::string::npos);
+    const auto at = url.find("/resolve/");
+    const std::string rev = url.substr(at + 9, url.find('/', at + 9) - (at + 9));
+    REQUIRE(rev.size() == 40);
+    REQUIRE(rev.find_first_not_of("0123456789abcdef") == std::string::npos);
+}
+
+TEST_CASE("registry: mtsidon brings its diarizer, both pinned", "[unit][registry]") {
+    CrispasrRegistryEntry e;
+    REQUIRE(crispasr_registry_lookup("mtsidon", e));
+    REQUIRE(e.filename == "mt-sidon-q8_0.gguf");
+    REQUIRE(e.companion_filename == "Nemotron-3-Diarization.q8_0.gguf");
+    for (const std::string& url : {e.url, e.companion_url}) {
+        INFO(url);
+        REQUIRE(url.find("/resolve/main/") == std::string::npos);
+        const auto at = url.find("/resolve/");
+        REQUIRE(at != std::string::npos);
+        REQUIRE(url.find('/', at + 9) - (at + 9) == 40);
+    }
+    CrispasrRegistryBundle bundle;
+    REQUIRE(crispasr_registry_default_bundle("mtsidon", bundle));
+    REQUIRE(bundle.requires_license_acceptance);
+    REQUIRE(bundle.artifacts.size() == 2);
 }
 
 TEST_CASE("registry: default bundle rejects unknown backends", "[unit][registry]") {
@@ -710,9 +804,10 @@ TEST_CASE("registry: fill with preferred quant does not crash on any entry (#152
         crispasr_registry_get_at(i, e);
         CrispasrRegistryEntry eq;
         const bool found = crispasr_registry_lookup(e.backend, eq, "q4_k");
-        if (e.backend == "nemotron" || e.backend == "voice-isolator-realtime") {
-            // Only F16 (nemotron) / F16+Q8_0 (realtime voice isolator) are
-            // qualified; manufacturing a Q4 download is rejected.
+        if (e.backend == "nemotron" || e.backend == "voice-isolator-realtime" || e.backend == "mtsidon") {
+            // Only F16 (nemotron) / F16+Q8_0 (realtime voice isolator, MT-Sidon:
+            // its Q4_K fails the predictor-latent parity) are qualified;
+            // manufacturing a Q4 download is rejected.
             REQUIRE_FALSE(found);
             continue;
         }
@@ -859,6 +954,52 @@ TEST_CASE("registry: voxcpm2-tts has entry", "[unit][registry]") {
 TEST_CASE("registry: moss-audio has entry", "[unit][registry]") {
     CrispasrRegistryEntry e;
     REQUIRE(crispasr_registry_lookup("moss-audio", e));
+}
+
+TEST_CASE("registry: gigaam-v4 has a pinned entry; gigaam stays v3", "[unit][registry]") {
+    CrispasrRegistryEntry e;
+    REQUIRE(crispasr_registry_lookup("gigaam-v4", e));
+    REQUIRE(e.filename == "gigaam-v4-e2e-rnnt-q8_0.gguf");
+    REQUIRE(e.url.find("/resolve/e871032515f71694ac45ee2cc9e1790ec58a718f/") != std::string::npos);
+    REQUIRE(crispasr_registry_lookup("gigaam", e));
+    REQUIRE(e.filename == "gigaam-v3-e2e-rnnt-q8_0.gguf");
+}
+
+TEST_CASE("registry: gigaam-multilingual-v2 has a pinned entry under both names", "[unit][registry]") {
+    for (const char* name : {"gigaam-multilingual-v2", "gigaam-mlv2"}) {
+        CrispasrRegistryEntry e;
+        REQUIRE(crispasr_registry_lookup(name, e));
+        REQUIRE(e.filename == "gigaam-multilingual-v2-e2e-rnnt-q8_0.gguf");
+        REQUIRE(e.url.find("/resolve/16115dad78d959ab725350a294f58dd20fb3eaa1/") != std::string::npos);
+    }
+    CrispasrRegistryEntry e;
+    REQUIRE(crispasr_registry_lookup("gigaam", e));
+    REQUIRE(e.filename == "gigaam-v3-e2e-rnnt-q8_0.gguf");
+}
+
+TEST_CASE("registry: parakeet-redux defaults to the pinned lossless Q2_0", "[unit][registry]") {
+    CrispasrRegistryEntry e;
+    REQUIRE(crispasr_registry_lookup("parakeet-redux", e));
+    REQUIRE(e.filename == "parakeet-redux-q2_0.gguf");
+    REQUIRE(e.url.find("/resolve/da54375705b594a5b8bedc0d36b75f068bd66e12/") != std::string::npos);
+    // An explicit quant still finds the published Q4_K / Q8_0 siblings.
+    REQUIRE(crispasr_registry_lookup("parakeet-redux", e, "q4_k"));
+    REQUIRE(e.filename == "parakeet-redux-q4_k.gguf");
+}
+
+TEST_CASE("registry: jais-asr has a pinned Q4_K entry", "[unit][registry]") {
+    CrispasrRegistryEntry e;
+    REQUIRE(crispasr_registry_lookup("jais-asr", e));
+    REQUIRE(e.filename == "jais-asr-q4_k.gguf");
+    REQUIRE(e.url.find("/resolve/94219ce6fdadbfead058824730a727d89c15dd25/") != std::string::npos);
+}
+
+TEST_CASE("registry: confucius4-r2t2 is pinned to the published Q4_K revision", "[unit][registry]") {
+    CrispasrRegistryEntry e;
+    REQUIRE(crispasr_registry_lookup("confucius4-r2t2", e));
+    REQUIRE(e.filename == "confucius4-r2t2-q4_k.gguf");
+    REQUIRE(e.url.find("/resolve/4daf5d9602fbb044c30ee40b6170f5d43c36ee85/") != std::string::npos);
+    REQUIRE(std::string(e.license).find("NetEase Youdao") != std::string::npos);
 }
 
 TEST_CASE("registry: moss-transcribe has entry", "[unit][registry]") {

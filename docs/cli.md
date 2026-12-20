@@ -116,8 +116,16 @@ crispasr --list-backends
 | `--diagnostics`, `--diag` | Full diagnostics (build + env + GPU enumeration) and exit |
 | `-v`, `--verbose` | Verbose debug: model/cache paths, device pick, per-stage timings |
 | `--gpu-backend NAME` | Force GPU backend: `cuda`, `vulkan`, `metal`, or `cpu` (default: `auto`) |
-| `--no-gpu` / `--device N` | Disable GPU entirely, or pin to GPU index N |
+| `--no-gpu` / `--device N` | Disable GPU entirely, or pin to visible GPU index N (also `-dev N`) |
 | `--return-logits` | For dense CTC backends, write `<audio>.ctc-logits.json` containing the frame-major CTC grid (`data[t * n_vocab + v]`) plus shape metadata and any exposed vocab |
+
+Whisper counts integrated and discrete GPUs from zero after applying the
+backend filter. Without a device choice, Whisper uses the first matching GPU.
+To use the second Vulkan GPU on a hybrid laptop, run
+`crispasr --backend whisper --gpu-backend vulkan --device 1 -m auto -f audio.wav`.
+If `GGML_VK_VISIBLE_DEVICES=1` already exposes only that GPU, use index zero.
+The CLI leaves this filter and `CUDA_VISIBLE_DEVICES` unchanged.
+`--device` overrides the default from `CRISPASR_ARG_DEVICE`.
 
 ### Model resolution flags
 
@@ -151,6 +159,7 @@ crispasr --list-backends
 | `--tts-steps N` | Diffusion / ODE step count (default 20). VibeVoice DPM-Solver++ takes 10–20; also read by irodori (40), chatterbox, f5-tts and tada |
 | `--tts-cfg-scale X` | CFG guidance scale (vibevoice / chatterbox / f5-tts / tada / irodori). Unset = backend default |
 | `--tts-speed X` | Speaking-rate multiplier (omnivoice / f5-tts / piper / melotts / fastpitch): `>1` faster, `<1` slower (default 1.0) |
+| `--tts-pitch-shift HZ` | Add HZ to the predicted pitch (fastpitch): positive higher, negative lower (default 0) |
 | `--tts-duration SECONDS` | Exact output length (omnivoice; upstream `duration`): wins over the estimate and over `--tts-speed`. `0` = estimate (default), max 600 |
 | `--tts-min-speech-tokens N` | Floor on generated audio length in AR decode steps — one codec frame each (12.5 Hz ⇒ 80 ms, so `25` ≈ 2 s). moss-tts / moss-tts-local; `-1` = model default |
 | `--tts-trim-silence` | Trim leading silence from TTS output |
@@ -218,8 +227,8 @@ document (issue #228).
 
 | Flag | Meaning |
 |---|---|
-| `--vad` | Enable Silero VAD. Auto-downloads `ggml-silero-v6.2.0.bin` (~885 KB) to `~/.cache/crispasr/` on first use |
-| `-vm FNAME`, `--vad-model FNAME` | Override the VAD model: a path, or one of `auto`, `silero`, `firered`, `marblenet`, `webrtc`, `whisper-vad` (default: auto) |
+| `--vad` | Enable Silero VAD. Auto-downloads Silero v6.3 `ggml-silero-v6.3.0.bin` (~885 KB) to `~/.cache/crispasr/` on first use. `-vm silero-v6.2` selects the previous default |
+| `-vm FNAME`, `--vad-model FNAME` | Override the VAD model: a path, or one of `auto`, `silero`, `silero-v6.3`, `silero-v6.2`, `firered`, `marblenet`, `webrtc`, `whisper-vad` (default: auto) |
 | `-vt F` | VAD threshold (default 0.5) |
 | `-vspd N` | VAD min speech duration (ms, default 250) |
 | `-vsd N` | VAD min silence duration (ms, default 100) |
@@ -231,7 +240,7 @@ document (issue #228).
 | `--vad-import FILE` | Read segment boundaries from `FILE` instead of running VAD — reuse boundaries across backends without recomputing VAD (issue #227). Implies `--vad` |
 | `--vad-import-strict` | With `--vad-import`, refuse (rather than warn) if the file's chunk length differs from this run |
 | `--vad-export-raw FILE` | Like `--vad-export`, but writes raw VAD **speech segments** (chunk-length-independent). Imports at any `--chunk-seconds`, re-chunked per run. Implies `--vad` |
-| `-ck N`, `--chunk-seconds N` | Fallback chunk size when VAD is off (default 30 s). Backends declaring `CAP_UNBOUNDED_INPUT` / `CAP_INTERNAL_CHUNKING` handle long audio themselves and ignore it unless you pass it explicitly. Cuts land at the quietest 100 ms in the last 5 s of each window; a resulting slice with no speech above the recording's noise floor is skipped rather than transcribed (#471; `CRISPASR_ENERGY_SILENCE_GATE=0` keeps it) |
+| `-ck N`, `--chunk-seconds N` | Fallback chunk size when VAD is off (default 30 s). Backends declaring `CAP_UNBOUNDED_INPUT` / `CAP_INTERNAL_CHUNKING` handle long audio themselves and ignore it unless you pass it explicitly (`cohere_v2`: at most 35). Cuts land at the quietest 100 ms in the last 5 s of each window; a resulting slice with no speech above the recording's noise floor is skipped rather than transcribed (#471; `CRISPASR_ENERGY_SILENCE_GATE=0` keeps it) |
 | `--chunk-overlap F` | Overlap context (seconds) at chunk boundaries (default 3.0) |
 | `--lcs-dedup auto\|on\|off` | NeMo-style sub-word LCS dedup across chunk boundaries (default `auto` — fires when chunking with overlap) |
 | `--lcs-min-length N` | Minimum LCS length to act on (default 1; raise to 3-4 on long-silence audio where blank tokens dominate boundaries) |
@@ -550,10 +559,10 @@ into one output segment, so it is off by default.
 
 # Or point at an existing GGUF
 ./build/bin/crispasr --backend parakeet -m parakeet.gguf -f long_audio.wav \
-    --vad-model ~/models/ggml-silero-v6.2.0.bin -osrt
+    --vad-model ~/models/ggml-silero-v6.3.0.bin -osrt
 ```
 
-The cached model lives at `~/.cache/crispasr/ggml-silero-v6.2.0.bin`
+The cached model lives at `~/.cache/crispasr/ggml-silero-v6.3.0.bin`
 (~885 KB). If you don't pass `--vad`, whisper falls back to fixed
 30-second chunking (`-ck 30`). Backends with `CAP_UNBOUNDED_INPUT`
 (parakeet, canary, canary-qwen, nemotron, wav2vec2, firered-asr,
@@ -963,10 +972,10 @@ exact decoded output remain private.
 | `-tp F`, `--temperature F` | Sampling temperature. `0` = pure argmax (default, bit-identical). `> 0` enables multinomial sampling for whisper, voxtral, voxtral4b, qwen3, granite |
 | `--seed N` | RNG seed for sampling. `0` = non-deterministic. Used by temperature-sampling ASR backends and TTS backends that sample; CLI values override backend-specific env seeds |
 | `-bo N`, `--best-of N` | Number of best candidates to keep when temperature > 0 (whisper + some AR backends) |
-| `-bs N`, `--beam-size N` | Beam search width. Unset means greedy for ASR backends; whisper substitutes 5 when beam search is engaged. **m2m100 / wmt21 default to 5 when unset** (#439) — every checkpoint in that family declares `num_beams: 5` in its own `config.json`, and greedy decoding on them collapses into repetition; pass `--beam-size 1` for greedy. Supported on: whisper, parakeet, nemotron, canary, canary-qwen, cohere, granite, qwen3, voxtral, voxtral4b, glm-asr, kyutai-stt, moonshine, moonshine-streaming, firered-asr, omniasr, gemma4-e2b, funasr, sensevoice, granite-nle, moss-audio, moss-transcribe, moss-diarize, raon-speech, hojo-asr (beam 4 by default, the checkpoint's recipe, transformers-exact with a KV slot per beam; -bs 1 = greedy), higgs-stt, ark-asr, mimo-asr, m2m100, madlad/t5. Also lfm2-audio (stub). Not applicable to paraformer (NAR) |
+| `-bs N`, `--beam-size N` | Beam search width. Unset means greedy for ASR backends; whisper substitutes 5 when beam search is engaged. **m2m100 / wmt21 default to 5 when unset** (#439) — every checkpoint in that family declares `num_beams: 5` in its own `config.json`, and greedy decoding on them collapses into repetition; pass `--beam-size 1` for greedy. Supported on: whisper, parakeet, nemotron, canary, canary-qwen, cohere, cohere_v2, granite, qwen3, voxtral, voxtral4b, glm-asr, kyutai-stt, moonshine, moonshine-streaming, firered-asr, omniasr, gemma4-e2b, funasr, sensevoice, granite-nle, moss-audio, moss-transcribe, moss-diarize, raon-speech, hojo-asr (beam 4 by default, the checkpoint's recipe, transformers-exact with a KV slot per beam; -bs 1 = greedy), jais-asr, higgs-stt, ark-asr, mimo-asr, m2m100, madlad/t5. Also lfm2-audio (stub). Not applicable to paraformer (NAR) |
 | `-tpi F`, `--temperature-inc F` | Whisper temperature-fallback increment |
 | `-nf`, `--no-fallback` | Disable temperature fallback (equivalent to `--temperature-inc 0`) |
-| `--frequency-penalty F` | Opt-in repeated generated-token penalty for autoregressive ASR backends (`0.0` disabled). Applied to generated output tokens before greedy/sampling selection. |
+| `--frequency-penalty F` | Opt-in repeated generated-token penalty for autoregressive ASR backends (`0.0` disabled). Applied to generated output tokens before greedy/sampling selection. `cohere_v2`: greedy only, and not recommended — counts run over the whole chunk, and `0.4` degraded speech that decodes correctly without it ([#672](validation/issue672-irregular-loop.md)); prefer `-bs 5`. |
 | `--grammar FNAME` | GBNF grammar file for constrained whisper decoding |
 | `--grammar-rule NAME` | Top-level rule name in the grammar. No default — grammar-constrained decoding only engages when both `--grammar` and `--grammar-rule` are given |
 | `--grammar-penalty F` | Scales down logits of tokens that violate the grammar (default: `100.0`) |
@@ -995,9 +1004,17 @@ Per-word boost suffix: `"Berenz^5.0,NVIDIA^3.0,plain"`.
 | Mechanism | Backends |
 |---|---|
 | **CTC-WS trie (Phase A)** — token-level logit boost during CTC/TDT decode | parakeet (CTC + TDT) |
+| **Same trie in greedy autoregressive decoding** — logit boost before each argmax: `boost` to start a hotword (only if its first token contains at least two Unicode letters or numbers), `2 × boost` to continue one (beam search unbiased) | cohere_v2 (Transcribe 2 / Nano) |
 | **LLM prompt injection (Phase B)** — hotwords appended to the system/instruction prompt | qwen3-asr, voxtral |
 | **Free-form prompt injection** — separate `--context` flag (see below) | qwen3, vibevoice |
 | Not applicable | voxtral4b (fixed streaming prompt), granite-nle (NAR, no text prompt), funasr (hardcoded prompt), whisper (use `--prompt` instead) |
+
+On Cohere Transcribe 2 and Nano, a first token such as `▁G` in `GGUF` gets no
+start boost. The word marker, punctuation, combining marks and byte fallback
+tokens do not count toward the two-character minimum. If the model selects
+`▁G` on its own, the next `G` still gets the continuation boost. An explicit
+`^weight` applies once per matching hotword on completion, even for a
+single-token hotword or a phrase ending in another hotword.
 
 ### Qwen3-ASR: `--context` (free-form system text)
 
@@ -1212,6 +1229,7 @@ Supporting flags:
 
 | Flag | Meaning |
 |---|---|
+| `--no-speaker-labels` | Keep diarization but leave `(speaker N)` out of the text of txt / srt / vtt / lrc and the console (#617). JSON output keeps the speaker; whisper's VTT `<v>` voice tags are kept |
 | `--diarize-embedder MODEL` | Speaker-embedding model (`auto` / `titanet` / `indextts` / `ecapa` / path). Empty = off |
 | `--diarize-cluster-threshold F` | Cosine merge threshold (default 0.5) — consulted only when passed explicitly (#326) |
 | `--diarize-max-speakers N` | Hard cap on the cluster count (default 8) |
@@ -1384,9 +1402,27 @@ whether to switch to cross-lingual synthesis. See
 | Flag | Meaning |
 |---|---|
 | `--no-punctuation` | Disable punctuation in the output. Native for cohere/canary, post-processed for everyone else |
-| `--punc-model FNAME` | Punctuation-restoration GGUF: `auto`, `firered`, `fullstop`, `punctuate-all`, or a path |
+| `--punc-model FNAME` | Punctuation-restoration GGUF: `auto`, `firered`, `fullstop`, `punctuate-all`, or a path; `none`/`off` disables the optional model |
 | `--truecase-model FNAME` | Truecaser: `auto` (German) or a path to a `.bin` |
 | `--flush-after N` | Flush SRT to stdout every N segments (`0` = all at the end, the default) |
+
+The managed [`punctuate-all` checkpoint](https://huggingface.co/kredor/punctuate-all)
+documents support for `en`, `de`, `fr`, `es`, `bg`, `it`, `pl`, `nl`, `cs`,
+`pt`, `sk` and `sl`. Japanese, Chinese and Korean are outside that list.
+The CLI warns when this alias is selected with a known CJK language name or
+code, before downloading or loading the punctuation model, and continues with
+the requested model. Local/custom model paths receive no language-capability
+claim. Its whitespace-based restoration cannot insert internal marks into an
+unspaced word, so it cannot supply Japanese sentence boundaries that way.
+
+For Cohere output, `--punc-model none` disables the optional post-processor while
+retaining native punctuation. `--no-punctuation` requests punctuation-free
+output. Use `--split-on-punct` for additional subtitle breaks based on native
+word times, length and silence even when sentence punctuation is sparse.
+Supplying `-am MODEL` alone keeps native timestamps; use `--force-aligner` to
+explicitly request replacement alignment. See the
+[Japanese song validation](validation/issue667-japanese-songs.md) for the
+measured cue lengths and the limits of the CPU/Q8 check.
 
 ### Text-to-text translate (m2m100, WMT21, Opus-MT, MADLAD-400)
 
@@ -1884,6 +1920,18 @@ are cached by filename; re-running is a single `stat()` check. The
 same registry + cache helpers are reachable from the language
 bindings (see [bindings.md](bindings.md)) so Python/Rust/Dart callers
 can drive `-m auto`-style resolution without re-implementing it.
+
+**Hugging Face mirror.** Set `HF_ENDPOINT` (the same variable
+`huggingface_hub` reads) to download from a mirror instead of
+huggingface.co, e.g. `HF_ENDPOINT=https://hf-mirror.com crispasr
+--backend whisper -m auto -f samples/jfk.wav`. Every
+`https://huggingface.co/...` URL is rewritten to `$HF_ENDPOINT/...`;
+other URLs (GitHub release assets) are fetched as before. `HF_TOKEN` is
+**not** sent to the mirror unless you also set
+`CRISPASR_HF_ENDPOINT_SEND_TOKEN=1`, so gated repositories need either
+that opt-in or a mirror that serves them without authentication. The
+cache is keyed by the original huggingface.co URL, so switching the
+mirror on or off does not re-download files you already have.
 
 ## Audio formats
 

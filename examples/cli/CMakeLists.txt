@@ -29,6 +29,7 @@ add_executable(${TARGET}
     crispasr_backend_nemotron.cpp
     crispasr_backend_gigaam.cpp
     crispasr_backend_dolphin.cpp
+    crispasr_backend_cohere_v2.cpp
     crispasr_backend_xasr.cpp
     crispasr_backend_parakeet.cpp
     crispasr_backend_canary.cpp
@@ -88,6 +89,7 @@ add_executable(${TARGET}
     crispasr_backend_mel_band_roformer.cpp
     crispasr_backend_mini_bs_roformer.cpp
     crispasr_backend_voice_isolator.cpp
+    crispasr_backend_mt_sidon.cpp
     crispasr_backend_scnet.cpp
     crispasr_backend_kyutai_stt.cpp
     crispasr_backend_firered_asr.cpp
@@ -111,6 +113,7 @@ add_executable(${TARGET}
     crispasr_backend_moss_tts_local.cpp
     crispasr_backend_hojo_asr.cpp
     crispasr_backend_moss_transcribe.cpp
+    crispasr_backend_jais_asr.cpp
     crispasr_backend_moss_transcribe_diarize.cpp
     crispasr_backend_funasr.cpp
     crispasr_backend_paraformer.cpp
@@ -257,6 +260,7 @@ target_link_libraries(crispasr-diff PRIVATE
     xasr
     canary
     cohere
+    cohere_v2
     granite_speech
     granite_nle
     voxtral
@@ -284,6 +288,7 @@ target_link_libraries(crispasr-diff PRIVATE
     hojo_asr
     moss_transcribe
     moss_transcribe_diarize
+    jais_asr
     voxcpm2_tts
     funasr
     paraformer
@@ -388,6 +393,17 @@ endif()
 
 set_target_properties(${TARGET} PROPERTIES OUTPUT_NAME crispasr)
 
+# #651: UTF-8 as the process ANSI code page on Windows, so the UTF-8 argv paths open through
+# every narrow API (fopen / std::ifstream / std::ofstream). MSVC merges a .manifest source;
+# MinGW embeds it through a resource script.
+if (WIN32)
+    if (MSVC)
+        target_sources(${TARGET} PRIVATE crispasr-cli.manifest)
+    elseif (MINGW)
+        target_sources(${TARGET} PRIVATE crispasr-cli-manifest.rc)
+    endif()
+endif()
+
 # httplib.h is in the server example directory
 target_include_directories(${TARGET} PRIVATE
     ${CMAKE_SOURCE_DIR}/examples/server
@@ -406,6 +422,7 @@ target_link_libraries(${TARGET} PRIVATE
     xasr
     canary
     cohere
+    cohere_v2
     granite_speech
     granite_nle
     voxtral
@@ -454,6 +471,7 @@ target_link_libraries(${TARGET} PRIVATE
     hojo_asr
     moss_transcribe
     moss_transcribe_diarize
+    jais_asr
     miotts
     zonos3_tts
     arktts
@@ -496,11 +514,13 @@ target_link_libraries(${TARGET} PRIVATE glint)
 
 # Optional libmp3lame fallback (used if glint fails, or forced with
 # CRISPASR_MP3_ENCODER=lame for A/B comparisons)
+# Search codec include directories after project headers so a shared prefix
+# such as Homebrew's cannot shadow the in-tree parakeet.h.
 find_library(LAME_LIBRARY NAMES mp3lame)
 find_path(LAME_INCLUDE_DIR lame/lame.h)
 if (LAME_LIBRARY AND LAME_INCLUDE_DIR)
     target_link_libraries(${TARGET} PRIVATE ${LAME_LIBRARY})
-    target_include_directories(${TARGET} PRIVATE ${LAME_INCLUDE_DIR})
+    target_include_directories(${TARGET} SYSTEM PRIVATE ${LAME_INCLUDE_DIR})
     target_compile_definitions(${TARGET} PRIVATE CRISPASR_HAVE_LAME=1)
     message(STATUS "MP3 output: glint + libmp3lame fallback")
 else()
@@ -512,7 +532,7 @@ find_library(OPUS_LIBRARY NAMES opus)
 find_path(OPUS_INCLUDE_DIR opus/opus.h)
 if (OPUS_LIBRARY AND OPUS_INCLUDE_DIR)
     target_link_libraries(${TARGET} PRIVATE ${OPUS_LIBRARY})
-    target_include_directories(${TARGET} PRIVATE ${OPUS_INCLUDE_DIR})
+    target_include_directories(${TARGET} SYSTEM PRIVATE ${OPUS_INCLUDE_DIR})
     target_compile_definitions(${TARGET} PRIVATE CRISPASR_HAVE_OPUS=1)
     message(STATUS "Opus output enabled (libopus)")
 else()

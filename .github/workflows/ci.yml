@@ -29,6 +29,7 @@ on:
       - '!LICENSE'
       - '!AUTHORS'
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
     branches: [main]
     paths:
       - '**'
@@ -49,6 +50,7 @@ jobs:
   # Path gate for the expensive legs below. Fail-open: dispatch, a new or
   # force-pushed base, or any error answers native=true.
   changes:
+    if: github.event.pull_request.draft != true
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
@@ -103,11 +105,18 @@ jobs:
               - '.github/workflows/ci.yml'
               - '.github/scripts/ci_changes.py'
               - 'tests/test_windows_unicode_inference.py'
+              - 'tests/test_windows_unicode_cli.py'
             windows_unicode:
               - 'src/core/gguf_loader.cpp'
               - 'src/core/gguf_loader.h'
               - 'src/core/gguf_file.h'
               - 'tests/test_windows_unicode_inference.py'
+              - 'tests/test_windows_unicode_cli.py'
+              - 'examples/common.cpp'
+              - 'examples/cli/cli.cpp'
+              - 'examples/cli/CMakeLists.txt'
+              - 'examples/cli/crispasr-cli.manifest'
+              - 'examples/cli/crispasr-cli-manifest.rc'
         run: python3 .github/scripts/ci_changes.py >> "$GITHUB_OUTPUT"
 
   # The configuration the shipped CUDA packages are built in — and, until
@@ -123,7 +132,7 @@ jobs:
   # block out and links clean either way.
   linux-backend-dl:
     needs: changes
-    if: ${{ !cancelled() && needs.changes.outputs.native != 'false' }}
+    if: "${{ (!cancelled() && needs.changes.outputs.native != 'false') && github.event.pull_request.draft != true }}"
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
@@ -177,6 +186,7 @@ jobs:
   # Linux x86_64 (CPU)
   # ====================================================================
   linux-x86_64:
+    if: github.event.pull_request.draft != true
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
@@ -238,6 +248,7 @@ jobs:
   # so it adds no wall-clock to the critical path, and a unit failure is
   # attributable at a glance instead of buried in a build log.
   linux-unit:
+    if: github.event.pull_request.draft != true
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v6
@@ -398,6 +409,7 @@ jobs:
           CRISPASR_LIB="$PWD/$library" python3 tests/test_python_wrapper_operations.py -v
           python3 tests/test_python_speaker_primitives.py -v
           python3 tests/test_python_audio_utilities.py -v
+          python3 tests/test_convert_silero_version.py -v
           python3 tools/check-python-api-coverage.py --library "$PWD/$library"
           python3 tests/test_python_legacy_pointer.py -v
           CRISPASR_LIB_PATH="$PWD/$library" python3 -m pytest -q tests/test_binding_parity.py tests/test_python_binding_utils.py tests/test_python_helpers.py tests/test_python_audio_resample.py
@@ -431,7 +443,7 @@ jobs:
   # matrix is the whole guard.
   linux-amr-fetch:
     needs: changes
-    if: ${{ !cancelled() && needs.changes.outputs.native != 'false' }}
+    if: "${{ (!cancelled() && needs.changes.outputs.native != 'false') && github.event.pull_request.draft != true }}"
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -479,7 +491,7 @@ jobs:
   # configure step asserts the gate actually turned ON.
   linux-opus-fetch:
     needs: changes
-    if: ${{ !cancelled() && needs.changes.outputs.native != 'false' }}
+    if: "${{ (!cancelled() && needs.changes.outputs.native != 'false') && github.event.pull_request.draft != true }}"
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
@@ -519,7 +531,7 @@ jobs:
   # lane later if desired.)
   linux-asan-audio:
     needs: changes
-    if: ${{ !cancelled() && needs.changes.outputs.native != 'false' }}
+    if: "${{ (!cancelled() && needs.changes.outputs.native != 'false') && github.event.pull_request.draft != true }}"
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
@@ -557,7 +569,7 @@ jobs:
   # regression gate, not a fuzzing campaign; run it longer out of band for depth.
   linux-fuzz-smoke:
     needs: changes
-    if: ${{ !cancelled() && needs.changes.outputs.native != 'false' }}
+    if: "${{ (!cancelled() && needs.changes.outputs.native != 'false') && github.event.pull_request.draft != true }}"
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
@@ -637,7 +649,7 @@ jobs:
   # ====================================================================
   linux-vulkan:
     needs: changes
-    if: ${{ !cancelled() && needs.changes.outputs.native != 'false' }}
+    if: "${{ (!cancelled() && needs.changes.outputs.native != 'false') && github.event.pull_request.draft != true }}"
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
@@ -669,7 +681,7 @@ jobs:
   # ====================================================================
   macos:
     needs: changes
-    if: ${{ !cancelled() && needs.changes.outputs.native != 'false' }}
+    if: "${{ (!cancelled() && needs.changes.outputs.native != 'false') && github.event.pull_request.draft != true }}"
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v6
@@ -690,7 +702,7 @@ jobs:
   # ====================================================================
   windows:
     needs: changes
-    if: ${{ !cancelled() && needs.changes.outputs.native != 'false' }}
+    if: "${{ (!cancelled() && needs.changes.outputs.native != 'false') && github.event.pull_request.draft != true }}"
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v6
@@ -761,6 +773,14 @@ jobs:
           --wav samples/jfk.wav
           --output windows-unicode-inference.json
 
+      # #651: the CLI with a non-ASCII input path (and model path), writing -otxt next to it.
+      - name: CLI with non-ASCII input, model and output paths
+        if: needs.changes.outputs.windows_unicode != 'false'
+        timeout-minutes: 15
+        env:
+          PYTHONUTF8: '1'
+        run: python tests/test_windows_unicode_cli.py --exe build/bin/Release/crispasr.exe --wav samples/jfk.wav
+
       - name: Upload Unicode session inference result
         if: always() && needs.changes.outputs.windows_unicode != 'false'
         uses: actions/upload-artifact@v4
@@ -774,7 +794,7 @@ jobs:
   # ====================================================================
   ios:
     needs: changes
-    if: ${{ !cancelled() && needs.changes.outputs.native != 'false' }}
+    if: "${{ (!cancelled() && needs.changes.outputs.native != 'false') && github.event.pull_request.draft != true }}"
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v6
@@ -799,7 +819,7 @@ jobs:
   # ====================================================================
   android:
     needs: changes
-    if: ${{ !cancelled() && needs.changes.outputs.native != 'false' }}
+    if: "${{ (!cancelled() && needs.changes.outputs.native != 'false') && github.event.pull_request.draft != true }}"
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6

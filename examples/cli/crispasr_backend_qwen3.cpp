@@ -13,6 +13,7 @@
 #include "crispasr_backend.h"
 #include "core/qwen3_prompt.h"
 #include "crispasr_backend_utils.h"
+#include "crispasr_lid_cli.h"
 #include "whisper_params.h"
 #include "core/bpe.h"
 #include "core/greedy_decode.h"
@@ -49,16 +50,17 @@ public:
     bool honours_context() const override { return context_enabled_; }
 
     uint32_t capabilities() const override {
-        // CAP_LANGUAGE_DETECT intentionally NOT declared. The transcribe
-        // path scrapes a "language <name>" prefix off the model output
-        // when the system prompt asks for translation, but the default
-        // ASR system prompt is empty — so qwen3 emits no language tag
-        // for plain `-dl` and the cap would be dishonest. With it
-        // absent, `-dl` correctly routes through the framework's
-        // whisper-tiny pre-step LID.
-        return CAP_TIMESTAMPS_CTC | CAP_AUTO_DOWNLOAD | CAP_TEMPERATURE | CAP_PUNCTUATION_TOGGLE | CAP_FLASH_ATTN |
-               CAP_TOKEN_CONFIDENCE | CAP_TRANSLATE | CAP_SRC_TGT_LANGUAGE | CAP_DIARIZE | CAP_PARALLEL_PROCESSORS |
-               CAP_BEAM_SEARCH;
+        // CAP_LANGUAGE_DETECT: with no language forced, the prompt has no
+        // assistant prefill and the model writes its own "language <Name>
+        // <asr_text>" header, exactly as qwen_asr's transcribe() does; the
+        // detokenizer below strips it and reports the language. Without the
+        // cap the CLI ran whisper-tiny LID first and, when that model was
+        // not cached, defaulted to "en" and forced "language English" —
+        // which makes Qwen3-ASR checkpoints TRANSLATE German/French/
+        // Spanish/Arabic speech into English (R2T2 FLEURS check, #445).
+        return CAP_LANGUAGE_DETECT | CAP_TIMESTAMPS_CTC | CAP_AUTO_DOWNLOAD | CAP_TEMPERATURE | CAP_PUNCTUATION_TOGGLE |
+               CAP_FLASH_ATTN | CAP_TOKEN_CONFIDENCE | CAP_TRANSLATE | CAP_SRC_TGT_LANGUAGE | CAP_DIARIZE |
+               CAP_PARALLEL_PROCESSORS | CAP_BEAM_SEARCH;
     }
 
     bool init(const whisper_params& p) override {
@@ -132,6 +134,76 @@ public:
 
     std::vector<crispasr_segment> transcribe(const float* samples, int n_samples, int64_t t_offset_cs,
                                              const whisper_params& params) override {
+        force_lang_name_.clear();
+        auto out = transcribe_once(samples, n_samples, t_offset_cs, params);
+        // Safety net for auto language: a coarsely quantized LLM can write the
+        // "language <Name>" header and then no transcript (#445: plain-Q4_K
+        // Qwen3-ASR GGUFs). Retry once with that language forced, the same
+        // prompt qwen_asr builds for a known language.
+        const bool auto_lang = params.language.empty() || params.language == "auto";
+        const size_t b0 = last_detected_.find_first_not_of(" \t");
+        std::string lc = b0 == std::string::npos ? "" : last_detected_.substr(b0);
+        for (auto& c : lc)
+            c = (char)std::tolower((unsigned char)c);
+        // Force the header in the canonical Title-Case form qwen_asr prompts with ("language Japanese"):
+        // the ja-anime fine-tune writes its own header as "language japanese" and, forced back in that
+        // lowercase form, runs away on CPU ("2位3位4位..."), while "language Japanese" transcribes.
+        std::string lang_name = lc;
+        for (size_t i = 0; i < lang_name.size(); i++)
+            if (i == 0 || lang_name[i - 1] == ' ')
+                lang_name[i] = (char)std::toupper((unsigned char)lang_name[i]);
+        bool no_text = true;
+        for (const auto& sg : out)
+            if (sg.text.find_first_not_of(" \n\t") != std::string::npos)
+                no_text = false;
+        const bool can_force = auto_lang && !raon_ && params.ask.empty() && !params.translate;
+        const bool have_header = !lc.empty() && lc != "none";
+        if (can_force && no_text && have_header) {
+            if (!params.no_prints)
+                fprintf(stderr, "crispasr[qwen3]: empty transcript after 'language %s'; retrying with it forced\n",
+                        lang_name.c_str());
+            force_lang_name_ = lang_name;
+            out = transcribe_once(samples, n_samples, t_offset_cs, params);
+            force_lang_name_.clear();
+        } else if (can_force && last_ran_out_) {
+            // Runaway decode in auto mode: the model used every token without
+            // ending ("2位3位4位..." on a Japanese clip from the ja-anime
+            // fine-tune on CPU). Fine-tunes trained only on the forced-language
+            // prompt are not reliable at writing their own header, and a header
+            // from a decode that then ran away is suspect too. Force the
+            // language from the external LID this CLI ran for Qwen3 before it
+            // declared CAP_LANGUAGE_DETECT; the model's own header only when
+            // that LID is off or fails.
+            std::string name;
+            const char* source = "LID";
+            const bool lid_off = params.lid_backend == "off" || params.lid_backend == "none";
+            if (!lid_off) {
+                crispasr_lid_result lid;
+                if (crispasr_detect_language_cli(samples, n_samples, params, lid) && !lid.lang_code.empty())
+                    name = crispasr_iso_to_english_lang(lid.lang_code);
+            }
+            if (name.empty() && have_header) {
+                name = lang_name;
+                source = "the model's own header";
+            }
+            if (!name.empty()) {
+                if (!params.no_prints)
+                    fprintf(stderr,
+                            "crispasr[qwen3]: auto-language decode ran out of tokens; retrying with 'language %s' "
+                            "(from %s)\n",
+                            name.c_str(), source);
+                force_lang_name_ = name;
+                out = transcribe_once(samples, n_samples, t_offset_cs, params);
+                force_lang_name_.clear();
+            }
+        }
+        return out;
+    }
+
+    std::vector<crispasr_segment> transcribe_once(const float* samples, int n_samples, int64_t t_offset_cs,
+                                                  const whisper_params& params) {
+        last_detected_.clear();
+        last_ran_out_ = false;
         std::vector<crispasr_segment> out;
         if (!ctx_)
             return out;
@@ -186,6 +258,8 @@ public:
             else
                 assistant_prefill = "language " + crispasr_iso_to_english_lang(params.language) + "<asr_text>";
         }
+        if (!force_lang_name_.empty() && assistant_prefill.empty() && sys_instruction.empty())
+            assistant_prefill = "language " + force_lang_name_ + "<asr_text>";
         std::string text = core_qwen3_prompt::build(
             N_enc, core_qwen3_prompt::with_system_prefix(qwen3_asr_system_prefix(ctx_), sys_instruction), "",
             assistant_prefill, params.hotwords, context_enabled_ ? params.context : "");
@@ -322,6 +396,7 @@ public:
                 }
                 if (capture_language) {
                     detected_language = txt;
+                    last_detected_ = txt;
                     capture_language = false;
                     continue;
                 }
@@ -418,8 +493,38 @@ public:
         if (!params.no_prints && n_runs > 1)
             fprintf(stderr, "crispasr[qwen3]: best-of-%d picked score=%.4f\n", n_runs, best_score);
 
+        // R2T2 can end immediately after the "language" token on real speech.
+        // Retry this incomplete header once at the transcript marker. Keep
+        // complete headers, including "language None", on the normal path.
+        if (stream_recipe_ == "r2t2" && !raon_ && (params.language.empty() || params.language == "auto") &&
+            params.ask.empty() && !params.translate && dec_cfg.temperature <= 0.0f && best_dec.tokens.size() == 2 &&
+            best_dec.tokens.back() == eos_id) {
+            const char* first_piece = qwen3_asr_token_text(ctx_, best_dec.tokens.front());
+            if (first_piece && std::strcmp(first_piece, "language") == 0) {
+                const int32_t tag = special_id("<asr_text>");
+                float* tag_embed = tag >= 0 ? qwen3_asr_embed_tokens(ctx_, &tag, 1) : nullptr;
+                int n_t = 0, vocab = 0;
+                // Overwrite the generated "language" KV entry. The prompt
+                // slots still hold the original context and encoded audio.
+                float* logits =
+                    tag_embed ? qwen3_asr_run_llm_kv(ctx_, tag_embed, 1, prompt_len, &n_t, &vocab) : nullptr;
+                free(tag_embed);
+                if (logits && n_t == 1 && vocab == dec_cfg.vocab_size) {
+                    if (!params.no_prints)
+                        fprintf(stderr, "crispasr[qwen3]: retrying incomplete R2T2 language header with <asr_text>\n");
+                    const int next = core_greedy_decode::argmax(logits, vocab);
+                    const float p = core_greedy_decode::softmax_of(logits, vocab, next, logits[next]);
+                    best_dec = core_greedy_decode::run_with_probs(ctx_, next, p, prompt_len + 1, qwen3_asr_embed_tokens,
+                                                                  qwen3_asr_run_llm_kv, dec_cfg);
+                    assistant_prefill = "<asr_text>";
+                }
+                free(logits);
+            }
+        }
+
         const std::vector<int32_t>& gen = best_dec.tokens;
         const std::vector<float>& probs = best_dec.probs;
+        last_ran_out_ = (int)gen.size() >= max_new && gen.back() != eos_id;
 
         // ---- Detokenize via GPT-2 byte decoder ----
         // Qwen3-ASR emits structured metadata tokens before the transcript:
@@ -464,6 +569,7 @@ public:
                 while (s < txt.size() && (txt[s] == ' ' || txt[s] == '\t'))
                     s++;
                 detected_language = txt.substr(s);
+                last_detected_ = detected_language;
                 capture_language = false;
                 continue;
             }
@@ -757,9 +863,12 @@ private:
     }
 
     qwen3_asr_context* ctx_ = nullptr;
-    std::string stream_recipe_; // GGUF qwen3asr.streaming_recipe ("r2t2" or "")
-    bool raon_ = false;         // #455 Raon-Speech-9B GGUF
-    bool context_enabled_;      // CLI context is supported only for Qwen3-ASR.
+    std::string stream_recipe_;   // GGUF qwen3asr.streaming_recipe ("r2t2" or "")
+    bool last_ran_out_ = false;   // last greedy decode hit max_new_tokens without EOS
+    std::string last_detected_;   // "language <Name>" header of the last decode ("" if none)
+    std::string force_lang_name_; // set only for the empty-output retry in transcribe()
+    bool raon_ = false;           // #455 Raon-Speech-9B GGUF
+    bool context_enabled_;        // CLI context is supported only for Qwen3-ASR.
 };
 
 // Realtime session: Confucius4-R2T2's prefix-rollback streaming, driven by the

@@ -8,6 +8,7 @@
 #include "ggml-backend.h"
 #include "crispasr_imatrix.h"
 #include "ggml-cpu.h"
+#include "core/cli_gpu_pref.h"
 #include "core/gpu_backend_pref.h" // crispasr_init_gpu_backend (#214)
 #include "core/silero_context.h"
 #include "core/whisper_special_tokens.h" // serialized-vs-legacy special ids (#322)
@@ -1786,6 +1787,12 @@ static size_t aheads_masks_nbytes(struct whisper_aheads_masks& aheads_masks) {
     return size;
 }
 
+void crispasr_apply_cli_gpu_pref(const char* backend, int device) {
+    crispasr_set_gpu_backend_pref(backend);
+    if (device >= 0)
+        crispasr_pin_gpu_device(device);
+}
+
 // Shared GPU-device pref matcher for the vendored whisper stack. The wrapper
 // builds its own backend list AND its own weight-buffer-type list; both MUST
 // apply the same filter or weights land on a device the sched doesn't carry
@@ -2751,8 +2758,6 @@ static struct ggml_cgraph* whisper_build_graph_encoder(whisper_context& wctx, wh
 
     CRISPASR_ASSERT(!!kv_pad.buffer);
 
-    const int n_ctx_pad = GGML_PAD(n_ctx, 256);
-
     struct ggml_init_params params = {
         /*.mem_size   =*/wstate.sched_encode.meta.size(),
         /*.mem_buffer =*/wstate.sched_encode.meta.data(),
@@ -2828,15 +2833,16 @@ static struct ggml_cgraph* whisper_build_graph_encoder(whisper_context& wctx, wh
                 ggml_permute(ctx0, ggml_reshape_3d(ctx0, Qcur, n_state_head, n_head, n_ctx), 0, 2, 1, 3);
 
             if (wctx.params.flash_attn) {
+                // Padding reserves storage; it is not an attention position or mask.
                 ggml_build_forward_expand(gf, ggml_cpy(ctx0, Kcur, ggml_view_1d(ctx0, kv_pad.k, n_ctx * n_state, 0)));
                 ggml_build_forward_expand(gf, ggml_cpy(ctx0, Vcur, ggml_view_1d(ctx0, kv_pad.v, n_ctx * n_state, 0)));
 
                 struct ggml_tensor* K =
-                    ggml_view_3d(ctx0, kv_pad.k, n_state_head, n_ctx_pad, n_head, ggml_element_size(kv_pad.k) * n_state,
+                    ggml_view_3d(ctx0, kv_pad.k, n_state_head, n_ctx, n_head, ggml_element_size(kv_pad.k) * n_state,
                                  ggml_element_size(kv_pad.k) * n_state_head, 0);
 
                 struct ggml_tensor* V =
-                    ggml_view_3d(ctx0, kv_pad.v, n_state_head, n_ctx_pad, n_head, ggml_element_size(kv_pad.v) * n_state,
+                    ggml_view_3d(ctx0, kv_pad.v, n_state_head, n_ctx, n_head, ggml_element_size(kv_pad.v) * n_state,
                                  ggml_element_size(kv_pad.v) * n_state_head, 0);
 
                 cur = ggml_flash_attn_ext(ctx0, Q, K, V, nullptr, KQscale, 0.0f, 0.0f);
@@ -3289,12 +3295,12 @@ static struct ggml_cgraph* whisper_build_graph_decoder(whisper_context& wctx, wh
 
             if (wctx.params.flash_attn) {
                 struct ggml_tensor* Kcross = ggml_view_3d(
-                    ctx0, wstate.kv_cross.k, n_state_head, n_audio_ctx_pad, n_head,
+                    ctx0, wstate.kv_cross.k, n_state_head, n_audio_ctx, n_head,
                     ggml_element_size(wstate.kv_cross.k) * n_state, ggml_element_size(wstate.kv_cross.k) * n_state_head,
                     ggml_element_size(wstate.kv_cross.k) * n_state * n_audio_ctx_pad * il);
 
                 struct ggml_tensor* Vcross = ggml_view_3d(
-                    ctx0, wstate.kv_cross.v, n_state_head, n_audio_ctx_pad, n_head,
+                    ctx0, wstate.kv_cross.v, n_state_head, n_audio_ctx, n_head,
                     ggml_element_size(wstate.kv_cross.v) * n_state, ggml_element_size(wstate.kv_cross.v) * n_state_head,
                     ggml_element_size(wstate.kv_cross.v) * n_state * n_audio_ctx_pad * il);
 
@@ -5948,9 +5954,23 @@ struct whisper_vad_segments* whisper_vad_segments_from_probs(struct whisper_vad_
             } else {
                 speeches.push_back({curr_speech_start, curr_sample});
 
+                // silero-vad v6.3 (#813): a forced cut with no silence to cut at
+                // used to drop the speech that continued after it, until the
+                // probability climbed back over `threshold`. Upstream now keeps
+                // it in the next segment unless the cut falls inside a pause.
+                // CRISPASR_VAD_LEGACY_MAX_SPLIT=1 restores the old behaviour.
+                static const bool legacy_split = [] {
+                    const char* e = std::getenv("CRISPASR_VAD_LEGACY_MAX_SPLIT");
+                    return e && *e && *e != '0';
+                }();
+                const bool in_pause = temp_end != 0 || curr_prob < neg_threshold;
                 prev_end = next_start = temp_end = 0;
-                is_speech_segment = false;
-                has_curr_speech = false;
+                if (legacy_split || in_pause) {
+                    is_speech_segment = false;
+                    has_curr_speech = false;
+                } else {
+                    curr_speech_start = curr_sample;
+                }
                 continue;
             }
         }
@@ -9259,6 +9279,7 @@ int whisper_full_parallel(struct whisper_context* ctx, struct whisper_full_param
     // overflows the old sample_rate * offset_ms int intermediate.
     const int64_t offset_samples_wide = int64_t(CRISPASR_SAMPLE_RATE) * params.offset_ms / 1000;
     if (offset_samples_wide >= n_samples) {
+        whisper_reset_vad_mapping(ctx->state);
         ctx->state->result_all.clear();
         return 0;
     }
@@ -10373,9 +10394,17 @@ static void median_filter(struct ggml_tensor* dst, const struct ggml_tensor* a, 
         return;
     }
     int filter_width = ((median_filter_user_data*)userdata)->filter_width;
-    CRISPASR_ASSERT(filter_width < a->ne[2]);
+    // Upstream whisper.cpp a46fadb36a9b (MIT): narrow the filter for a
+    // short alignment window instead of aborting; width 1 is a no-op.
+    if (filter_width >= a->ne[2]) {
+        filter_width = (a->ne[2] % 2) ? (int)a->ne[2] - 2 : (int)a->ne[2] - 1;
+        if (filter_width < 1) {
+            filter_width = 1;
+        }
+    }
+    CRISPASR_ASSERT(filter_width < a->ne[2] || filter_width == 1);
     CRISPASR_ASSERT(filter_width % 2);
-    CRISPASR_ASSERT(ggml_n_dims(a) == 3);
+    CRISPASR_ASSERT(a->ne[2] > 0 && a->ne[3] == 1);
     CRISPASR_ASSERT(a->type == GGML_TYPE_F32);
 
     std::vector<float> filter;
