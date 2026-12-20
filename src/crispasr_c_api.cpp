@@ -12241,7 +12241,7 @@ CA_EXPORT int crispasr_session_set_hotwords(crispasr_session* s, const char* hot
     s->hotwords = hotwords ? hotwords : "";
     s->hotwords_boost = boost > 0.0f ? boost : 1.5f;
 
-    // Parakeet, GigaAM, Canary and Nemotron bias decoding with their own trie. `set` is the backend
+    // Parakeet, GigaAM, Canary, Nemotron and Cohere Transcribe 2 bias decoding with their own trie. `set` is the backend
     // setter: it returns the number of inserted forms, or -2 when the model has no
     // hint support (GigaAM outside rnnt+spm, Canary without a SentencePiece vocab) — then
     // the string is not kept, so it never reaches the ask prompt either.
@@ -12302,21 +12302,9 @@ CA_EXPORT int crispasr_session_set_hotwords(crispasr_session* s, const char* hot
 #endif
 #ifdef CA_HAVE_COHERE_V2
     // Cohere Transcribe 2: the same trie, biasing greedy decoding (an empty list clears it).
-    if (s->cohere_v2_ctx) {
-        std::vector<std::string> hw_strings;
-        std::istringstream iss(s->hotwords);
-        std::string token;
-        while (std::getline(iss, token, ',')) {
-            size_t start = token.find_first_not_of(" \t");
-            size_t end = token.find_last_not_of(" \t");
-            if (start != std::string::npos)
-                hw_strings.push_back(token.substr(start, end - start + 1));
-        }
-        std::vector<const char*> ptrs;
-        for (auto& w : hw_strings)
-            ptrs.push_back(w.c_str());
-        cohere_v2_set_hotwords(s->cohere_v2_ctx, ptrs.data(), (int)ptrs.size(), s->hotwords_boost);
-    }
+    if (s->cohere_v2_ctx)
+        return apply(
+            [s](const char** w, int n, float b) { return cohere_v2_set_hotwords(s->cohere_v2_ctx, w, n, b); });
 #endif
 
     // For LLM backends, hotwords are injected into the ask prompt at

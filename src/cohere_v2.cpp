@@ -2910,16 +2910,16 @@ extern "C" void cohere_v2_free(struct cohere_v2_context* c) {
     delete c;
 }
 
-extern "C" void cohere_v2_set_hotwords(struct cohere_v2_context* c, const char** hotwords, int n_hotwords,
-                                       float boost) {
+extern "C" int cohere_v2_set_hotwords(struct cohere_v2_context* c, const char** hotwords, int n_hotwords,
+                                      float boost) {
     if (!c)
-        return;
+        return 0;
     std::vector<std::string> list;
     for (int i = 0; hotwords && i < n_hotwords; i++)
         if (hotwords[i] && *hotwords[i])
             list.push_back(hotwords[i]);
     c->hotword_boost = boost > 0.0f ? boost : 2.0f;
-    c->hotword_trie = cohere_v2_hotwords::build(list, c->m.vocab, c->m.spm_tok2id, c->m.merge_rank);
+    return cohere_v2_hotwords::build(list, c->m.vocab, c->m.spm_tok2id, c->m.merge_rank, c->hotword_trie);
 }
 
 extern "C" void cohere_v2_set_beam_size(struct cohere_v2_context* c, int beam_size) {

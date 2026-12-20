@@ -1,3 +1,30 @@
+## 2026-12-20 — Context-Assist audit follow-ups: unbiased token p, cheaper window bias, windowed-loop test, Cohere hotword accounting
+
+- `core_context_bias::apply_bias` returns whether it changed any logit (`false`
+  for an empty trie, root state, a blank-dominated step, text depth < 2 or no
+  matching token). Existing callers that ignore the result compile unchanged.
+- `core_rnnt::bias_window` works on a scratch column, so the caller's joint
+  logits stay unbiased: the emitted token's `p` is the model's softmax
+  probability again (also in `rnnt_greedy_loop`), while `tok` still takes the
+  biased argmax. It exits early on an empty trie or root state, skips
+  `apply_bias` no-ops without re-argmaxing, and stops at the first non-blank
+  column, returning its index (or -1 when all columns are blank);
+  `gigaam_rnnt_decode` uses that index on the hints path. The empty-trie path
+  stays bit for bit upstream.
+- `tests/test_rnnt_greedy.cpp` adds a synthetic windowed loop that mirrors
+  `gigaam_rnnt_decode` (window `W`, bias, first non-blank, advance, predictor,
+  repeats/max_symbols, recompute after an emission) and compares the emission
+  stream (id, t, p) with `rnnt_greedy_loop` on the same joint and trie for
+  W = 1, 2, 8: empty trie, form continuation across columns/frames/windows,
+  blank gate, `max_symbols` cap, blank-window boundary and several windows in
+  a row. The direct `bias_window` cases assert the returned index and that
+  the caller's logits are not mutated.
+- `cohere_v2_hotwords::build` (which now fills a `Trie&`) and
+  `cohere_v2_set_hotwords` return the number of inserted forms, and the
+  `CA_HAVE_COHERE_V2` branch of `crispasr_session_set_hotwords` joins the
+  shared `apply` lambda, so Cohere gets the same (string, boost) cache,
+  `hotwords_inserted` count and empty-string clear as the other backends.
+
 ## 2026-12-19 — Context-Assist production line merged onto upstream `v0.8.61`
 
 Upstream release `v0.8.61` (`1c8cfaab`, 2026-12-18) is merged under the Context-Assist
@@ -44,7 +71,7 @@ unchanged.
 
 Verification: the CI gate (`context-assist-tests` + `ctest -L unit -L context-assist`)
 is 4/4 green; the fork's patch file list against `v0.8.61` is the same 29 files as
-before the merge, and all 25 `Context-Assist` anchors survive.
+before the merge, and `Context-Assist` anchors are 25 before and 27 after the merge.
 
 ## 2026-11-25 - Context-Assist: term-hint blank gate by margin, depth ramp
 

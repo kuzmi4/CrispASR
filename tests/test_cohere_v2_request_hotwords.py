@@ -42,12 +42,13 @@ cohere_v2_context_params cohere_v2_context_default_params(void) { return cohere_
 cohere_v2_context* cohere_v2_init_from_file(const char*, cohere_v2_context_params) { return &the_ctx; }
 void cohere_v2_free(cohere_v2_context*) {}
 bool cohere_v2_is_supported_language(cohere_v2_context*, const char*) { return true; }
-void cohere_v2_set_hotwords(cohere_v2_context*, const char** words, int n, float boost) {
+int cohere_v2_set_hotwords(cohere_v2_context*, const char** words, int n, float boost) {
     std::vector<std::string> l;
     for (int i = 0; i < n; i++)
         l.push_back(words[i]);
     lists.push_back(l);
     boosts.push_back(boost);
+    return n;
 }
 void cohere_v2_set_frequency_penalty(cohere_v2_context*, float) {}
 void cohere_v2_set_chunk_seconds(cohere_v2_context*, int) {}

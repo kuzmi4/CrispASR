@@ -4,8 +4,11 @@
 #include <catch2/catch_test_macros.hpp>
 #include "core/rnnt_greedy.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <initializer_list>
+#include <utility>
 #include <vector>
 
 using core_context_bias::Trie;
@@ -268,7 +271,7 @@ TEST_CASE("rnnt_greedy_loop hints: the match resets between calls", "[rnnt_greed
 
 namespace {
 
-// 2 columns x kVocab of `row()`s, tok pre-argmaxed as gigaam_joint_out does.
+// W columns x kVocab of `row()`s, tok pre-argmaxed as gigaam_joint_out does.
 std::vector<float> window_of(const std::vector<std::vector<float>>& cols, std::vector<int>& tok) {
     std::vector<float> logits;
     tok.clear();
@@ -283,6 +286,120 @@ std::vector<float> window_of(const std::vector<std::vector<float>>& cols, std::v
     return logits;
 }
 
+// Predictor-state model: joint(t) reads `rows` at (t, state), emit(tok)
+// updates the state. Both the sequential seam and the windowed loop see the
+// same joint for the same (frame, predictor state), like a real RNNT.
+struct state_model {
+    std::vector<std::pair<uint64_t, std::vector<float>>> rows;
+    uint32_t state = 0;
+
+    uint32_t next_state(uint32_t s, int tok) const { return s * 31u + (uint32_t)tok + 1u; }
+    uint32_t state_after(std::initializer_list<int> toks) const {
+        uint32_t s = 0;
+        for (int tok : toks)
+            s = next_state(s, tok);
+        return s;
+    }
+    void set(int t, uint32_t s, const std::vector<float>& logits) {
+        rows.push_back({((uint64_t)(uint32_t)t << 32) | s, logits});
+    }
+    void joint(int t, std::vector<float>& logits) const {
+        const uint64_t key = ((uint64_t)(uint32_t)t << 32) | state;
+        for (const auto& [k, row_logits] : rows) {
+            if (k == key) {
+                logits = row_logits;
+                return;
+            }
+        }
+        logits.assign(kVocab, 0.0f);
+        logits[kBlank] = 1000.0f; // unlisted (t, state) is a pause
+    }
+    void emit(int tok) { state = next_state(state, tok); }
+};
+
+// The windowed greedy loop of gigaam_rnnt_decode over a synthetic joint:
+// W columns at one predictor state, bias_window, first non-blank column,
+// emit, advance, predictor step, repeats/max_symbols, recompute the window.
+template <class Model>
+std::vector<emission> windowed_loop(int T, int max_symbols, int W, const Trie& trie, float boost, Model m) {
+    std::vector<emission> emitted;
+    core_context_bias::MatchState ms;
+    const bool hints = !trie.empty();
+    std::vector<float> logits((size_t)W * kVocab), scratch((size_t)kVocab);
+    std::vector<int> tok((size_t)W);
+
+    int t = 0, repeats = 0;
+    while (t < T) {
+        const int n = std::min(W, T - t);
+        for (int c = 0; c < n; c++) {
+            std::vector<float> col;
+            m.joint(t + c, col);
+            REQUIRE(col.size() == (size_t)kVocab);
+            float* dst = logits.data() + (size_t)c * kVocab;
+            int best_i = 0;
+            for (int v = 0; v < kVocab; v++) {
+                dst[v] = col[(size_t)v];
+                if (col[(size_t)v] > col[(size_t)best_i])
+                    best_i = v;
+            }
+            tok[(size_t)c] = best_i;
+        }
+        int c = -1;
+        if (hints) {
+            c = core_rnnt::bias_window(trie, ms, logits.data(), n, kVocab, kBlank, boost, tok.data(), scratch.data());
+        } else {
+            c = 0;
+            while (c < n && tok[(size_t)c] == kBlank)
+                c++;
+            if (c == n)
+                c = -1;
+        }
+        if (c < 0) { // all blank: move past the window
+            t += n;
+            repeats = 0;
+            continue;
+        }
+        t += c;
+        repeats = c > 0 ? 1 : repeats + 1;
+        const int id = tok[(size_t)c];
+        const float* lg = logits.data() + (size_t)c * kVocab; // unbiased column
+        float maxl = lg[0];
+        for (int v = 1; v < kVocab; v++)
+            if (lg[v] > maxl)
+                maxl = lg[v];
+        float sum = 0.0f;
+        for (int v = 0; v < kVocab; v++)
+            sum += expf(lg[v] - maxl);
+        const float p = lg[id] == maxl ? 1.0f / sum : expf(lg[id] - maxl) / sum;
+        emitted.push_back({id, t, p});
+        if (hints)
+            core_context_bias::advance(trie, ms, id);
+        m.emit(id);
+        if (repeats >= max_symbols) { // max_symbols_per_step reached on this frame
+            t++;
+            repeats = 0;
+        }
+    }
+    return emitted;
+}
+
+template <class Model>
+void check_window_matches_loop(int T, int max_symbols, const Trie& trie, float boost, Model ref_model, int W) {
+    ref_model.state = 0; // fresh predictor state
+    const auto seq = rnnt_greedy_loop(
+        T, max_symbols, kBlank, [&](int t, std::vector<float>& l) { ref_model.joint(t, l); },
+        [&](int tok) { ref_model.emit(tok); }, trie, boost);
+    Model win_model = ref_model;
+    win_model.state = 0;
+    const auto win = windowed_loop(T, max_symbols, W, trie, boost, win_model);
+    REQUIRE(win.size() == seq.size());
+    for (size_t i = 0; i < win.size(); i++) {
+        CHECK(win[i].id == seq[i].id);
+        CHECK(win[i].t == seq[i].t);
+        CHECK(win[i].p == seq[i].p); // exact: same unbiased softmax arithmetic
+    }
+}
+
 } // namespace
 
 TEST_CASE("bias_window: an empty trie leaves the window and its argmax alone", "[rnnt_greedy]") {
@@ -290,36 +407,162 @@ TEST_CASE("bias_window: an empty trie leaves the window and its argmax alone", "
     auto logits = window_of({row(4, 1.0f, 0.5f), row(3, 2.0f, 0.5f)}, tok);
     const auto before = logits;
     const auto tok_before = tok;
+    std::vector<float> scratch(kVocab);
     core_context_bias::MatchState st;
-    core_rnnt::bias_window(Trie{}, st, logits.data(), 2, kVocab, kBlank, 4.0f, tok.data());
+    const int c = core_rnnt::bias_window(Trie{}, st, logits.data(), 2, kVocab, kBlank, 4.0f, tok.data(),
+                                         scratch.data());
+    CHECK(c == 0); // first non-blank column
     CHECK(logits == before);
     CHECK(tok == tok_before);
 }
 
-TEST_CASE("bias_window: the bias is applied before the argmax of each column", "[rnnt_greedy]") {
-    // Column 1 has 4 at 1.0 over the continuation 2 at 0; boosted by 4 it wins.
+TEST_CASE("bias_window: biased columns pick the biased argmax but leave logits unbiased", "[rnnt_greedy]") {
+    // Column 0 has 4 at 1.0 over the continuation 2 at 0; boosted by 8 (default
+    // 4 + endpoint 4) it wins and the scan stops there. Column 1 is not
+    // touched: its tok stays the unbiased argmax of gigaam_joint_out.
     std::vector<int> tok;
     auto logits = window_of({row(4, 1.0f, 0.5f), row(4, 1.0f, 0.5f)}, tok);
+    const auto before = logits;
+    std::vector<float> scratch(kVocab);
     core_context_bias::MatchState st;
     const Trie trie = trie_of({{1, 2}}, 4.0f);
     core_context_bias::advance(trie, st, 1); // the decoder started the form
-    core_rnnt::bias_window(trie, st, logits.data(), 2, kVocab, kBlank, 4.0f, tok.data());
-    CHECK(tok == std::vector<int>{2, 2});
-    // the biased probability of the emitted token comes from the biased column
-    CHECK(logits[(size_t)1 * kVocab + 2] == 4.0f + 4.0f);
+    const int c = core_rnnt::bias_window(trie, st, logits.data(), 2, kVocab, kBlank, 4.0f, tok.data(),
+                                         scratch.data());
+    CHECK(c == 0);
+    CHECK(tok == std::vector<int>{2, 4});
+    CHECK(logits == before); // the caller's columns stay unbiased (p stays the model's)
+    CHECK(scratch[(size_t)2] == 4.0f + 4.0f);
 }
 
 TEST_CASE("bias_window: a dominated blank column is not biased", "[rnnt_greedy]") {
-    // Column 1 is a pause: blank at 2.5 leads 4 by more than the 0.5-nat default
-    // margin, so the bias on the continuation 2 never lands.
+    // Column 0 is a pause: blank at 2.5 leads 4 by more than the 0.5-nat default
+    // margin, so the bias on the continuation 2 never lands. Column 1 is live
+    // and takes the biased argmax; the scan returns its index.
     std::vector<int> tok;
-    auto logits = window_of({row(4, 1.0f, 0.5f), row(4, 1.0f, 2.5f)}, tok);
-    const auto col1 = row(4, 1.0f, 2.5f);
+    auto logits = window_of({row(4, 1.0f, 2.5f), row(4, 1.0f, 0.5f)}, tok);
+    const auto before = logits;
+    const auto tok_before = tok;
+    std::vector<float> scratch(kVocab);
     core_context_bias::MatchState st;
     const Trie trie = trie_of({{1, 2}}, 4.0f);
     core_context_bias::advance(trie, st, 1);
-    core_rnnt::bias_window(trie, st, logits.data(), 2, kVocab, kBlank, 4.0f, tok.data());
-    CHECK(tok == std::vector<int>{2, kBlank}); // column 0 is biased, column 1 is a pause
-    for (int v = 0; v < kVocab; v++)
-        CHECK(logits[(size_t)1 * kVocab + v] == col1[(size_t)v]);
+    const int c = core_rnnt::bias_window(trie, st, logits.data(), 2, kVocab, kBlank, 4.0f, tok.data(),
+                                         scratch.data());
+    CHECK(c == 1);
+    CHECK(tok == std::vector<int>{kBlank, 2});
+    CHECK(tok[(size_t)0] == tok_before[(size_t)0]);
+    CHECK(logits == before);
+}
+
+TEST_CASE("bias_window: all blank columns return -1", "[rnnt_greedy]") {
+    std::vector<int> tok;
+    auto logits = window_of({row(4, 1.0f, 2.5f), row(4, 1.0f, 3.0f)}, tok);
+    const auto before = logits;
+    std::vector<float> scratch(kVocab);
+    core_context_bias::MatchState st;
+    const Trie trie = trie_of({{1, 2}}, 4.0f);
+    core_context_bias::advance(trie, st, 1);
+    CHECK(core_rnnt::bias_window(trie, st, logits.data(), 2, kVocab, kBlank, 4.0f, tok.data(), scratch.data()) ==
+          -1);
+    CHECK(tok == std::vector<int>{kBlank, kBlank});
+    CHECK(logits == before);
+}
+
+TEST_CASE("windowed loop matches rnnt_greedy_loop with an empty trie", "[rnnt_greedy]") {
+    for (uint32_t seed = 1; seed <= 20; seed++) {
+        for (int W : {1, 2, 8})
+            check_window_matches_loop(64, 10, kNoHints, 4.0f, synthetic_model{seed}, W);
+    }
+}
+
+TEST_CASE("windowed loop matches rnnt_greedy_loop with hints over several windows", "[rnnt_greedy]") {
+    const Trie trie = trie_of({{0, 1}, {1, 2}, {2, 3}, {3, 4}, {4, 0}}, 4.0f);
+    for (uint32_t seed = 1; seed <= 20; seed++) {
+        for (int W : {1, 2, 8})
+            check_window_matches_loop(64, 10, trie, 4.0f, synthetic_model{seed}, W);
+    }
+}
+
+TEST_CASE("windowed loop: a form continues across columns, frames and windows", "[rnnt_greedy]") {
+    // Form [1 2 3] at boost 4: the decoder starts 1 on its own on frame 0, the
+    // bias finishes 2 on the same frame, blank/advance keeps the match, and 3
+    // is emitted on frame 1. Frames 0-1 also cross the W=2 window boundary.
+    state_model m;
+    const uint32_t after1 = m.state_after({1});
+    const uint32_t after12 = m.state_after({1, 2});
+    m.set(0, 0, row(1, 5.0f, 0.0f));
+    m.set(0, after1, row(4, 2.0f, 0.0f));
+    m.set(0, after12, row(0, 0.0f, 100.0f));
+    m.set(1, after12, row(4, 2.0f, 0.0f));
+    m.set(1, m.state_after({1, 2, 3}), row(0, 0.0f, 100.0f));
+    const Trie trie = trie_of({{1, 2, 3}}, 4.0f);
+    const auto seq = rnnt_greedy_loop(
+        2, 10, kBlank, [&](int t, std::vector<float>& l) { m.joint(t, l); }, [&](int tok) { m.emit(tok); }, trie,
+        4.0f);
+    REQUIRE(ids(seq) == std::vector<int>{1, 2, 3});
+    CHECK(seq[0].t == 0);
+    CHECK(seq[1].t == 0);
+    CHECK(seq[2].t == 1);
+    for (int W : {1, 2, 8})
+        check_window_matches_loop(2, 10, trie, 4.0f, m, W);
+}
+
+TEST_CASE("windowed loop: the blank gate stops a hint turning a pause into a word", "[rnnt_greedy]") {
+    // After 1 the continuation 2 would get +8, but the pause has blank at 2.5
+    // over 4 at 1.0 (1.5 > 0.5 nat): the bias never lands on any frame.
+    state_model m;
+    const uint32_t after1 = m.state_after({1});
+    m.set(0, 0, row(1, 10.0f, 0.0f));
+    m.set(0, after1, row(4, 1.0f, 2.5f));
+    m.set(1, after1, row(4, 1.0f, 2.5f));
+    m.set(2, after1, row(4, 1.0f, 2.5f));
+    const Trie trie = trie_of({{1, 2}}, 4.0f);
+    const auto seq = rnnt_greedy_loop(
+        3, 10, kBlank, [&](int t, std::vector<float>& l) { m.joint(t, l); }, [&](int tok) { m.emit(tok); }, trie,
+        4.0f);
+    CHECK(ids(seq) == std::vector<int>{1});
+    for (int W : {1, 2, 8})
+        check_window_matches_loop(3, 10, trie, 4.0f, m, W);
+}
+
+TEST_CASE("windowed loop: max_symbols caps emissions on a frame", "[rnnt_greedy]") {
+    // Frame 0 would keep emitting 1; max_symbols = 2 forces the move to frame 1.
+    state_model m;
+    const uint32_t after1 = m.state_after({1});
+    const uint32_t after11 = m.state_after({1, 1});
+    m.set(0, 0, row(1, 10.0f, 0.0f));
+    m.set(0, after1, row(1, 10.0f, 0.0f));
+    m.set(0, after11, row(1, 10.0f, 0.0f));
+    m.set(1, after11, row(2, 10.0f, 0.0f));
+    m.set(1, m.state_after({1, 1, 2}), row(0, 0.0f, 100.0f));
+    const auto seq = rnnt_greedy_loop(
+        2, 2, kBlank, [&](int t, std::vector<float>& l) { m.joint(t, l); }, [&](int tok) { m.emit(tok); }, kNoHints,
+        0.0f);
+    REQUIRE(ids(seq) == std::vector<int>{1, 1, 2});
+    CHECK(seq[0].t == 0);
+    CHECK(seq[1].t == 0);
+    CHECK(seq[2].t == 1);
+    for (int W : {1, 2, 8})
+        check_window_matches_loop(2, 2, kNoHints, 0.0f, m, W);
+}
+
+TEST_CASE("windowed loop: an all-blank window advances and the next one emits", "[rnnt_greedy]") {
+    // Frames 0-1 are blank (one W=2 window skipped), frame 2 emits 2 at the
+    // first column of the next window, frame 3 emits at column 1 (boundary).
+    state_model m;
+    const uint32_t after2 = m.state_after({2});
+    m.set(2, 0, row(2, 5.0f, 0.0f));
+    m.set(2, after2, row(0, 0.0f, 100.0f));
+    m.set(3, after2, row(0, 0.0f, 100.0f));
+    m.set(4, after2, row(3, 5.0f, 0.0f));
+    m.set(4, m.state_after({2, 3}), row(0, 0.0f, 100.0f));
+    const auto seq = rnnt_greedy_loop(
+        5, 10, kBlank, [&](int t, std::vector<float>& l) { m.joint(t, l); }, [&](int tok) { m.emit(tok); }, kNoHints,
+        0.0f);
+    REQUIRE(ids(seq) == std::vector<int>{2, 3});
+    CHECK(seq[0].t == 2);
+    CHECK(seq[1].t == 4);
+    for (int W : {1, 2, 8})
+        check_window_matches_loop(5, 10, kNoHints, 0.0f, m, W);
 }

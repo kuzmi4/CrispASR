@@ -40,17 +40,19 @@ inline bool weak_start(const std::string& piece) {
     return true;
 }
 
-inline core_context_bias::Trie build(const std::vector<std::string>& words, const std::vector<std::string>& vocab,
-                                     const std::unordered_map<std::string, int32_t>& token_to_id,
-                                     const std::unordered_map<std::string, int32_t>& merge_rank) {
+// Build `trie` and return the number of forms that went in (empty tokenization skipped).
+inline int build(const std::vector<std::string>& words, const std::vector<std::string>& vocab,
+                 const std::unordered_map<std::string, int32_t>& token_to_id,
+                 const std::unordered_map<std::string, int32_t>& merge_rank, core_context_bias::Trie& trie) {
     auto tokenize = [&](const std::string& word) {
         return core_spm_bpe::bpe_merge(metaspace(word), token_to_id, merge_rank);
     };
     // Only an explicit "word^weight" adds a completion bonus.
-    auto trie = core_context_bias::build_trie(words, tokenize, 0.0f);
+    int inserted = 0;
+    trie = core_context_bias::build_trie(words, tokenize, 0.0f, &inserted);
     for (const auto& [tid, child] : trie.nodes[0].children)
         trie.nodes[child].weak_start = tid >= 0 && tid < (int)vocab.size() && weak_start(vocab[tid]);
-    return trie;
+    return inserted;
 }
 
 } // namespace cohere_v2_hotwords

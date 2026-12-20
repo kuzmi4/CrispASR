@@ -1823,6 +1823,7 @@ static std::vector<gigaam_emitted> gigaam_rnnt_decode(gigaam_context* ctx, const
     gigaam_linear(W, W.pred, pred_out.data(), (size_t)W.H, 1, pred_proj.data(), (size_t)W.Jh, nt);
 
     std::vector<float> mid((size_t)window * W.Jh), logits((size_t)window * W.C);
+    std::vector<float> scratch((size_t)W.C);
     std::vector<int> tok((size_t)window);
     std::vector<gigaam_argmax_part> part;
 
@@ -1839,18 +1840,22 @@ static std::vector<gigaam_emitted> gigaam_rnnt_decode(gigaam_context* ctx, const
             gigaam_joint_hidden(W.Jh, proj_e.data() + (size_t)(t + c) * W.Jh, pred_proj.data(),
                                 mid.data() + (size_t)c * W.Jh);
         gigaam_joint_out(W, mid.data(), n, logits.data(), tok.data(), nt, part);
+        int c = -1;
         if (hints) {
             // Every column before the first emission shares one match state, so
-            // biasing the whole window here is the sequential loop's step for each
-            // of them; the window is recomputed after an emission.
-            core_rnnt::bias_window(ctx->hotword_trie, ms, logits.data(), n, W.C, blank_id, ctx->hotword_boost,
-                                   tok.data());
+            // biasing columns up to the first non-blank here is the sequential
+            // loop's step for each of them; the window is recomputed after an
+            // emission. The bias works on a scratch column: logits stay unbiased.
+            c = core_rnnt::bias_window(ctx->hotword_trie, ms, logits.data(), n, W.C, blank_id, ctx->hotword_boost,
+                                       tok.data(), scratch.data());
+        } else {
+            c = 0;
+            while (c < n && tok[(size_t)c] == blank_id)
+                c++;
+            if (c == n)
+                c = -1;
         }
-
-        int c = 0;
-        while (c < n && tok[(size_t)c] == blank_id)
-            c++;
-        if (c == n) { // all blank: move past the window
+        if (c < 0) { // all blank: move past the window
             t += n;
             repeats = 0;
             continue;
@@ -1860,13 +1865,19 @@ static std::vector<gigaam_emitted> gigaam_rnnt_decode(gigaam_context* ctx, const
         const int id = tok[(size_t)c];
 
         // softmax probability of the emitted token (for the token/word
-        // confidence fields; not used by the decode itself)
+        // confidence fields; not used by the decode itself). The column is the
+        // unbiased joint output, so p stays the model's even when bias picked
+        // a different token.
         const float* lg = logits.data() + (size_t)c * W.C;
-        const float maxl = lg[id];
+        float maxl = lg[0];
+        for (int v = 1; v < W.C; v++)
+            if (lg[v] > maxl)
+                maxl = lg[v];
         float sum = 0.0f;
         for (int v = 0; v < W.C; v++)
             sum += expf(lg[v] - maxl);
-        emitted.push_back({id, t, t + 1, 1.0f / sum});
+        const float p = lg[id] == maxl ? 1.0f / sum : expf(lg[id] - maxl) / sum;
+        emitted.push_back({id, t, t + 1, p});
 
         if (hints)
             core_context_bias::advance(ctx->hotword_trie, ms, id);

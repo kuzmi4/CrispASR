@@ -79,8 +79,8 @@ void cohere_v2_set_chunk_seconds(struct cohere_v2_context* ctx, int seconds);
 // Contextual biasing, with the same arguments as parakeet_set_hotwords: in greedy decoding `boost` (default 2)
 // is added to a starting token with at least two Unicode letters or numbers. Each continuation gets 2 * boost,
 // even after a weaker start. Each matching "word^weight" adds its weight once upon completion.
-// Beam search ignores them. n_hotwords = 0 clears them.
-void cohere_v2_set_hotwords(struct cohere_v2_context* ctx, const char** hotwords, int n_hotwords, float boost);
+// Beam search ignores them. Returns the number of inserted forms; n_hotwords = 0 clears them.
+int cohere_v2_set_hotwords(struct cohere_v2_context* ctx, const char** hotwords, int n_hotwords, float boost);
 bool cohere_v2_is_supported_language(struct cohere_v2_context* ctx, const char* language);
 int cohere_v2_n_enc_layers(struct cohere_v2_context* ctx);
 int cohere_v2_n_mels(struct cohere_v2_context* ctx);

@@ -322,18 +322,21 @@ inline bool blank_dominates(const Trie& trie, const float* logits, int n_vocab, 
 // `default_boost × depth_factor(d)` when its whole text continues a form from
 // the current match (no endpoint bonus); a form started only by a lone "▁" is
 // not started at all.
-inline void apply_bias(const Trie& trie, const MatchState& st, float* logits, int n_vocab, float default_boost,
+// Returns true when any logit changed; false is a no-op (empty trie, root
+// state, a blank-dominated step, text depth < 2, or no matching token).
+inline bool apply_bias(const Trie& trie, const MatchState& st, float* logits, int n_vocab, float default_boost,
                        int blank_id) {
     if (trie.empty() || st.node == 0)
-        return;
+        return false;
     if (blank_dominates(trie, logits, n_vocab, blank_id))
-        return;
+        return false;
 
     if (trie.text_mode()) {
         const int depth = trie.text[(size_t)st.node].depth;
         if (depth < 2)
-            return;
+            return false;
         const float boost = default_boost * trie.depth_factor(depth);
+        bool changed = false;
         // Walk the form text and the vocab text together; every vocab token met
         // on the way continues the form. Each token is reached once.
         std::vector<std::pair<int, int>> stack{{st.node, 0}}; // (text node, vocab node)
@@ -344,15 +347,19 @@ inline void apply_bias(const Trie& trie, const MatchState& st, float* logits, in
                 const auto it = trie.vocab_nodes[(size_t)v].next.find(c);
                 if (it == trie.vocab_nodes[(size_t)v].next.end())
                     continue;
-                for (int32_t id : trie.vocab_ids[(size_t)it->second])
-                    if (id < n_vocab)
+                for (int32_t id : trie.vocab_ids[(size_t)it->second]) {
+                    if (id < n_vocab) {
                         logits[id] += boost;
+                        changed = changed || boost != 0.0f;
+                    }
+                }
                 stack.push_back({t_child, it->second});
             }
         }
-        return;
+        return changed;
     }
 
+    bool changed = false;
     // Walk from the current node down the failure chain; the root is not boosted.
     for (int cur = st.node; cur != 0; cur = trie.nodes[cur].fail) {
         for (const auto& [tid, child_idx] : trie.nodes[cur].children) {
@@ -364,9 +371,11 @@ inline void apply_bias(const Trie& trie, const MatchState& st, float* logits, in
                 if (trie.nodes[child_idx].own_boost > 0.0f)
                     b += trie.nodes[child_idx].own_boost;
                 logits[tid] += b;
+                changed = changed || b != 0.0f;
             }
         }
     }
+    return changed;
 }
 
 // The autoregressive variant (cohere_v2's greedy decoding): `start_boost` on
@@ -402,8 +411,9 @@ inline void apply_bias_ar(const Trie& trie, const MatchState& st, float* logits,
 using Tokenizer = std::function<std::vector<int32_t>(const std::string&)>;
 
 inline Trie build_trie(const std::vector<std::string>& hotwords, const Tokenizer& tokenize,
-                       float boost_per_word = 2.0f) {
+                       float boost_per_word = 2.0f, int* n_inserted = nullptr) {
     Trie trie;
+    int inserted = 0;
     for (const auto& hw : hotwords) {
         if (hw.empty())
             continue;
@@ -422,9 +432,12 @@ inline Trie build_trie(const std::vector<std::string>& hotwords, const Tokenizer
         auto ids = tokenize(word);
         if (!ids.empty()) {
             trie.insert(ids, boost);
+            inserted++;
         }
     }
     trie.build_failure_links();
+    if (n_inserted)
+        *n_inserted = inserted;
     return trie;
 }
 

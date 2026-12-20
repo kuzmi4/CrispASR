@@ -13,6 +13,8 @@
 // and not when blank wins (see `apply_bias`). A non-blank emission advances the
 // match; `blank` does not move it. The match state lives for one call (a form
 // does not continue across calls). An empty trie leaves the logits untouched.
+// The emitted token's `p` stays the model's: it comes from the unbiased logits,
+// which the bias only picks between.
 //
 // bias_window() is the same step for the windowed loop gigaam_rnnt_decode runs.
 //
@@ -23,28 +25,41 @@
 #include "asr_context_bias.h"
 
 #include <cmath>
+#include <cstring>
 #include <vector>
 
 namespace core_rnnt {
 
 // Bias a window of independent joint columns before the decode's argmax scan
 // (GigaAM's windowed greedy loop, where `tok` already holds each column's
-// unbiased argmax). Every column before the first emission shares one match
-// state, so the whole window takes the same step; a column whose blank
-// dominates is left untouched, and an empty trie changes nothing.
-inline void bias_window(const core_context_bias::Trie& trie, core_context_bias::MatchState& st, float* logits,
-                        int n_cols, int n_vocab, int blank_id, float boost, int* tok) {
-    if (trie.empty())
-        return;
-    for (int c = 0; c < n_cols; c++) {
-        float* lg = logits + (size_t)c * (size_t)n_vocab;
-        core_context_bias::apply_bias(trie, st, lg, n_vocab, boost, blank_id);
-        int best_i = 0;
-        for (int v = 1; v < n_vocab; v++)
-            if (lg[v] > lg[(size_t)best_i])
-                best_i = v;
-        tok[c] = best_i;
+// unbiased argmax). Each column up to the first emission shares one match
+// state; the biased column is computed in `scratch` so the caller's `logits`
+// stay unbiased, and `tok[c]` takes the biased argmax. A column that
+// `apply_bias` leaves alone keeps its unbiased `tok[c]`. Returns the index of
+// the first non-blank column, or -1 when every column is blank; columns after
+// it are not touched (the window is recomputed after the emission).
+inline int bias_window(const core_context_bias::Trie& trie, core_context_bias::MatchState& st, const float* logits,
+                       int n_cols, int n_vocab, int blank_id, float boost, int* tok, float* scratch) {
+    if (trie.empty() || st.node == 0) {
+        for (int c = 0; c < n_cols; c++)
+            if (tok[c] != blank_id)
+                return c;
+        return -1;
     }
+    for (int c = 0; c < n_cols; c++) {
+        const float* lg = logits + (size_t)c * (size_t)n_vocab;
+        std::memcpy(scratch, lg, sizeof(float) * (size_t)n_vocab);
+        if (core_context_bias::apply_bias(trie, st, scratch, n_vocab, boost, blank_id)) {
+            int best_i = 0;
+            for (int v = 1; v < n_vocab; v++)
+                if (scratch[v] > scratch[best_i])
+                    best_i = v;
+            tok[c] = best_i;
+        }
+        if (tok[c] != blank_id)
+            return c;
+    }
+    return -1;
 }
 
 struct emission {
@@ -57,15 +72,18 @@ template <class Joint, class OnEmit>
 std::vector<emission> rnnt_greedy_loop(int T, int max_symbols, int blank_id, Joint&& joint, OnEmit&& on_emit,
                                        const core_context_bias::Trie& trie, float boost) {
     std::vector<emission> emitted;
-    std::vector<float> logits;
+    std::vector<float> logits, raw;
     const bool hints = !trie.empty();
     core_context_bias::MatchState st;
     for (int t = 0; t < T; t++) {
         for (int sym = 0; sym < max_symbols; sym++) {
             joint(t, logits);
             const int C = (int)logits.size();
-            if (hints)
+            if (hints) {
+                raw = logits;
                 core_context_bias::apply_bias(trie, st, logits.data(), C, boost, blank_id);
+            }
+            const float* dist = hints ? raw.data() : logits.data();
 
             int tok = 0;
             float best = logits[0];
@@ -78,11 +96,17 @@ std::vector<emission> rnnt_greedy_loop(int T, int max_symbols, int blank_id, Joi
             if (tok == blank_id)
                 break;
 
+            // p is the model's: softmax over the unbiased logits, not the biased argmax.
+            float maxd = dist[0];
+            for (int v = 1; v < C; v++)
+                if (dist[(size_t)v] > maxd)
+                    maxd = dist[(size_t)v];
             float sum = 0.0f;
             for (int v = 0; v < C; v++)
-                sum += expf(logits[(size_t)v] - best);
+                sum += expf(dist[(size_t)v] - maxd);
+            const float p = dist[tok] == maxd ? 1.0f / sum : expf(dist[tok] - maxd) / sum;
 
-            emitted.push_back({tok, t, 1.0f / sum});
+            emitted.push_back({tok, t, p});
             if (hints)
                 core_context_bias::advance(trie, st, tok);
             on_emit(tok);

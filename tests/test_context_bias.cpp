@@ -701,7 +701,8 @@ TEST_CASE("Cohere hotwords leave a one-letter start to the decoder", "[context_b
     const std::vector<std::string> vocab = {marker + "G", "G", "U", "F", marker + "g", marker + "Go"};
     const std::unordered_map<std::string, int32_t> ids = {{vocab[0], 0}, {"G", 1},      {"U", 2},
                                                           {"F", 3},      {vocab[4], 4}, {vocab[5], 5}};
-    const auto trie = cohere_v2_hotwords::build({"GGUF", "Go"}, vocab, ids, {{marker + " G", 0}, {marker + "G o", 1}});
+    Trie trie;
+    CHECK(cohere_v2_hotwords::build({"GGUF", "Go"}, vocab, ids, {{marker + " G", 0}, {marker + "G o", 1}}, trie) == 2);
     MatchState st;
     std::vector<float> logits = {0, 0, 0, 0, 2, -5};
     apply_bias_ar(trie, st, logits.data(), (int)logits.size(), 3.0f, 6.0f);
@@ -736,8 +737,13 @@ TEST_CASE("Cohere counts Unicode letters and numbers in SentencePiece starts", "
 
 TEST_CASE("Cohere byte fallback is one byte regardless of its printed spelling", "[context_bias]") {
     // Without a dedicated ▁ token, BPE encodes it as three separate bytes.
-    const auto trie = cohere_v2_hotwords::build({"Q"}, {"<0xE2>", "<0x96>", "<0x81>", "Q"},
-                                                {{"<0xE2>", 0}, {"<0x96>", 1}, {"<0x81>", 2}, {"Q", 3}}, {});
+    Trie trie;
+    CHECK(cohere_v2_hotwords::build({"Q"}, {"<0xE2>", "<0x96>", "<0x81>", "Q"},
+                                    {{"<0xE2>", 0}, {"<0x96>", 1}, {"<0x81>", 2}, {"Q", 3}}, {}, trie) == 1);
+    // A form whose pieces are absent from the vocab is not counted.
+    Trie skipped;
+    CHECK(cohere_v2_hotwords::build({"Z"}, {"Q"}, {{"Q", 0}}, {}, skipped) == 0);
+    CHECK(skipped.empty());
     MatchState st;
     float logits[4] = {};
     apply_bias_ar(trie, st, logits, 4, 3.0f, 6.0f);
@@ -749,9 +755,10 @@ TEST_CASE("Cohere byte fallback is one byte regardless of its printed spelling",
 
 TEST_CASE("Cohere applies a weak hotword weight once when it also completes a phrase", "[context_bias]") {
     const std::string marker = "\xE2\x96\x81";
-    const auto trie =
-        cohere_v2_hotwords::build({"Go G^2", "G^1.5"}, {marker + "Go", marker + "G"},
-                                  {{marker + "Go", 0}, {marker + "G", 1}}, {{marker + " G", 0}, {marker + "G o", 1}});
+    Trie trie;
+    CHECK(cohere_v2_hotwords::build({"Go G^2", "G^1.5"}, {marker + "Go", marker + "G"},
+                                    {{marker + "Go", 0}, {marker + "G", 1}},
+                                    {{marker + " G", 0}, {marker + "G o", 1}}, trie) == 2);
     MatchState st;
     float start[2] = {};
     apply_bias_ar(trie, st, start, 2, 3.0f, 6.0f);
