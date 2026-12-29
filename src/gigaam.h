@@ -131,7 +131,9 @@ int gigaam_est_enc_frames(struct gigaam_context* ctx, int n_samples);
 // not covered by the vocab whole is dropped); 0 after clearing (words == NULL or
 // n <= 0, any head); -2 for a non-empty list unless the head is rnnt and the
 // tokenizer spm (the trie is left unchanged); -1 when ctx is NULL.
-int gigaam_set_hotwords(struct gigaam_context* ctx, const char** words, int n, float boost);
+// conf_margin > 0 gates each continuation candidate by best_nonblank - logit
+// (0 = off), set after load_tuning().
+int gigaam_set_hotwords(struct gigaam_context* ctx, const char** words, int n, float boost, float conf_margin);
 
 // Context-Assist (F5): failure injection, as parakeet_set_simulated_fault.
 // 0 — off; 1 — every encoder compute on a GPU backend fails; 2 — it never

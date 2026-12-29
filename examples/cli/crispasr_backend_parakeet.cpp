@@ -157,7 +157,7 @@ public:
             std::vector<const char*> ptrs;
             for (auto& s : hw)
                 ptrs.push_back(s.c_str());
-            parakeet_set_hotwords(ctx_, ptrs.data(), (int)ptrs.size(), params.hotwords_boost);
+            parakeet_set_hotwords(ctx_, ptrs.data(), (int)ptrs.size(), params.hotwords_boost, 0.0f);
         }
     }
 

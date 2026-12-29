@@ -469,6 +469,42 @@ TEST_CASE("bias_window: all blank columns return -1", "[rnnt_greedy]") {
     CHECK(logits == before);
 }
 
+TEST_CASE("bias_window: confidence margin gates a far continuation but not a close one", "[rnnt_greedy]") {
+    // Column 0: blank 1.5 (0.5-nat lead, blank gate stays open), best non-blank
+    // 4 at 1.0, continuation 2 at 0.0 — 1.0 below the best, so margin 0.5 skips
+    // the boost and the column stays blank. Column 1: 2 at 0.8 is only 0.2 below
+    // 4 at 1.0 and takes the boost, so the window returns column 1 with token 2.
+    auto far_col = row(4, 1.0f, 1.5f);
+    far_col[2] = 0.0f;
+    auto close_col = row(4, 1.0f, 0.5f);
+    close_col[2] = 0.8f;
+    std::vector<int> tok;
+    auto logits = window_of({far_col, close_col}, tok);
+    const auto before = logits;
+    std::vector<float> scratch(kVocab);
+    core_context_bias::MatchState st;
+    Trie trie = trie_of({{1, 2}}, 4.0f);
+    trie.conf_margin = 0.5f;
+    core_context_bias::advance(trie, st, 1);
+    const int c = core_rnnt::bias_window(trie, st, logits.data(), 2, kVocab, kBlank, 4.0f, tok.data(),
+                                         scratch.data());
+    CHECK(c == 1);
+    CHECK(tok == std::vector<int>{kBlank, 2});
+    CHECK(logits == before);
+    CHECK(scratch[2] == 0.8f + 8.0f);
+
+    // margin 0 is the old path: column 0 is boosted and wins the scan.
+    Trie old = trie;
+    old.conf_margin = 0.0f;
+    auto logits_old = window_of({far_col, close_col}, tok);
+    core_context_bias::MatchState st_old;
+    core_context_bias::advance(old, st_old, 1);
+    const int c_old = core_rnnt::bias_window(old, st_old, logits_old.data(), 2, kVocab, kBlank, 4.0f, tok.data(),
+                                             scratch.data());
+    CHECK(c_old == 0);
+    CHECK(tok == std::vector<int>{2, 4});
+}
+
 TEST_CASE("windowed loop matches rnnt_greedy_loop with an empty trie", "[rnnt_greedy]") {
     for (uint32_t seed = 1; seed <= 20; seed++) {
         for (int W : {1, 2, 8})

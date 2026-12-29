@@ -732,6 +732,13 @@ CRISPASR_API float* crispasr_session_speech_to_speech(struct crispasr_session* s
 // prepended to the ask prompt on the next transcribe call.
 // Pass NULL or empty string to clear. Returns 0 on success.
 CRISPASR_API int crispasr_session_set_hotwords(struct crispasr_session* s, const char* hotwords, float boost);
+// Same as crispasr_session_set_hotwords with a confidence-margin gate:
+// conf_margin > 0 skips boosting a continuation candidate when
+// best_nonblank_logit - candidate_logit > conf_margin (0 = old behavior).
+// conf_margin must be finite and >= 0; an invalid value returns -1 and leaves
+// the session state unchanged.
+CRISPASR_API int crispasr_session_set_hotwords_with_margin(struct crispasr_session* s, const char* hotwords,
+                                                           float boost, float conf_margin);
 
 // Human-readable error from the last failed synthesize call. Empty string
 // when the last call succeeded. Pointer owned by the session.

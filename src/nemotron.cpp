@@ -3864,7 +3864,7 @@ extern "C" void nemotron_set_beam_size(struct nemotron_context* ctx, int beam_si
 }
 
 extern "C" int nemotron_set_hotwords(struct nemotron_context* ctx, const char** hotwords, int n_hotwords,
-                                     float boost) {
+                                     float boost, float conf_margin) {
     if (!ctx)
         return -1;
     ctx->hotword_trie = core_context_bias::Trie{};
@@ -3889,6 +3889,7 @@ extern "C" int nemotron_set_hotwords(struct nemotron_context* ctx, const char** 
     ctx->hotword_trie.build_failure_links();
     ctx->hotword_trie.fold_case(ctx->vocab.id_to_token, blank_id);
     ctx->hotword_trie.load_tuning();
+    ctx->hotword_trie.conf_margin = conf_margin;
     return inserted;
 }
 

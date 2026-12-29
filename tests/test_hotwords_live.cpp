@@ -107,9 +107,9 @@ TEST_CASE("parakeet_set_hotwords: enrollment forms on Parakeet v3", "[hotwords-l
     REQUIRE(ctx != nullptr);
 
     // Reference count computed outside the fork (plan T3.1, «Данные»): all 25 covered.
-    CHECK(parakeet_set_hotwords(ctx, ptrs.data(), (int)ptrs.size(), 4.0f) == 25);
-    CHECK(parakeet_set_hotwords(ctx, nullptr, 0, 0.0f) == 0);
-    CHECK(parakeet_set_hotwords(nullptr, ptrs.data(), (int)ptrs.size(), 4.0f) == -1);
+    CHECK(parakeet_set_hotwords(ctx, ptrs.data(), (int)ptrs.size(), 4.0f, 0.0f) == 25);
+    CHECK(parakeet_set_hotwords(ctx, nullptr, 0, 0.0f, 0.0f) == 0);
+    CHECK(parakeet_set_hotwords(nullptr, ptrs.data(), (int)ptrs.size(), 4.0f, 0.0f) == -1);
     parakeet_free(ctx);
 }
 
@@ -126,7 +126,7 @@ TEST_CASE("Parakeet TDT beam keeps silence empty with and without hotwords", "[h
     for (int beam : {2, 4}) {
         parakeet_set_beam_size(ctx, beam);
         for (int n_hints : {0, 2, 0}) {
-            REQUIRE(parakeet_set_hotwords(ctx, hints, n_hints, 4.0f) == n_hints);
+            REQUIRE(parakeet_set_hotwords(ctx, hints, n_hints, 4.0f, 0.0f) == n_hints);
             for (int seconds : {1, 5}) {
                 INFO("beam=" << beam << " hints=" << n_hints << " seconds=" << seconds);
                 const std::vector<float> silence(16000 * seconds, 0.0f);
@@ -161,10 +161,10 @@ TEST_CASE("gigaam_set_hotwords: enrollment forms on GigaAM v3 e2e_rnnt", "[hotwo
 
     // Reference count computed outside the fork (plan T3.1, «Данные»): 24 of 25,
     // «ранбук» is dropped (its first piece is not covered).
-    CHECK(gigaam_set_hotwords(ctx, ptrs.data(), (int)ptrs.size(), 4.0f) == 24);
-    CHECK(gigaam_set_hotwords(ctx, nullptr, 0, 0.0f) == 0);
-    CHECK(gigaam_set_hotwords(ctx, ptrs.data(), 0, 4.0f) == 0);
-    CHECK(gigaam_set_hotwords(nullptr, ptrs.data(), (int)ptrs.size(), 4.0f) == -1);
+    CHECK(gigaam_set_hotwords(ctx, ptrs.data(), (int)ptrs.size(), 4.0f, 0.0f) == 24);
+    CHECK(gigaam_set_hotwords(ctx, nullptr, 0, 0.0f, 0.0f) == 0);
+    CHECK(gigaam_set_hotwords(ctx, ptrs.data(), 0, 4.0f, 0.0f) == 0);
+    CHECK(gigaam_set_hotwords(nullptr, ptrs.data(), (int)ptrs.size(), 4.0f, 0.0f) == -1);
     gigaam_free(ctx);
 }
 
@@ -206,6 +206,18 @@ void check_hint_session(const std::string& model, int expected) {
     CHECK(crispasr_session_hotwords_builds(s) == builds + 1);
     CHECK(crispasr_session_hotwords_inserted(s) == expected);
 
+    // The confidence margin joins the cache key; an invalid margin is refused
+    // and leaves the session state unchanged.
+    CHECK(crispasr_session_set_hotwords_with_margin(s, hints.c_str(), 4.0f, 0.25f) == 0);
+    CHECK(crispasr_session_hotwords_builds(s) == builds + 2);
+    CHECK(crispasr_session_hotwords_inserted(s) == expected);
+    CHECK(crispasr_session_set_hotwords_with_margin(s, hints.c_str(), 4.0f, 0.25f) == 0);
+    CHECK(crispasr_session_hotwords_builds(s) == builds + 2);
+    CHECK(crispasr_session_set_hotwords_with_margin(s, "other", 4.0f, -1.0f) == -1);
+    CHECK(crispasr_session_set_hotwords_with_margin(s, hints.c_str(), 4.0f, 0.25f) == 0);
+    CHECK(crispasr_session_hotwords_builds(s) == builds + 2);
+    CHECK(crispasr_session_hotwords_inserted(s) == expected);
+
     // A form with a lone "▁" first piece or an uncovered char is dropped whole.
     for (const char* bad : {kLoneSepForm, kUncoveredForm}) {
         const std::string more = hints + "," + bad;
@@ -222,6 +234,7 @@ void check_hint_session(const std::string& model, int expected) {
     CHECK(crispasr_session_hotwords_inserted(s) == expected);
 
     CHECK(crispasr_session_set_hotwords(nullptr, hints.c_str(), 4.0f) == -1);
+    CHECK(crispasr_session_set_hotwords_with_margin(nullptr, hints.c_str(), 4.0f, 0.25f) == -1);
     CHECK(crispasr_session_hotwords_inserted(nullptr) == -1);
     crispasr_session_close(s);
 }

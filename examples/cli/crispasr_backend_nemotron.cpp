@@ -135,7 +135,7 @@ public:
         for (auto& h : hw)
             hw_ptrs.push_back(h.c_str());
         nemotron_set_hotwords(ctx_, hw_ptrs.empty() ? nullptr : hw_ptrs.data(), (int)hw_ptrs.size(),
-                              params.hotwords_boost);
+                              params.hotwords_boost, 0.0f);
 
         // MAES beam search (env: CRISPASR_NEMOTRON_MAES=1).
         // Requires beam_size > 1. Configurable via env vars.

@@ -1,3 +1,9 @@
+## 2026-12-29 — Context-Assist: per-model confidence-margin gate for term hints
+
+- `core_context_bias::Trie` gets `conf_margin` (default 0). In `apply_bias` (text and ID modes), after the blank gate, a continuation candidate is skipped when `best_nonblank - logits[id] > conf_margin`; the best non-blank logit is computed once and excludes blank. Margin 0 keeps the previous behavior bit for bit; `apply_bias_ar` (Cohere) is unchanged.
+- New C API `crispasr_session_set_hotwords_with_margin(session, hotwords, boost, conf_margin)`. It rejects non-finite or negative margins with -1 without touching session state, stores the margin in the trie cache key (string, boost, margin), forwards it to the Parakeet/GigaAM/Canary/Nemotron setters (set after `load_tuning()`), and clears the trie on an empty string. `crispasr_session_set_hotwords` is now a wrapper with margin 0.
+- Model-free unit tests cover both modes (candidate within/far from the margin, one best for multiple candidates, blank excluded, margin 0, root/depth < 2, invalid blank and small vocab) plus a synthetic `bias_window` case; live hotword tests pass margin 0 and check the cache key/refusal.
+
 ## 2026-12-20 — Context-Assist audit follow-ups: unbiased token p, cheaper window bias, windowed-loop test, Cohere hotword accounting
 
 - `core_context_bias::apply_bias` returns whether it changed any logit (`false`

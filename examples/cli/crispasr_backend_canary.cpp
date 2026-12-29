@@ -88,7 +88,7 @@ public:
         for (auto& h : hw)
             hw_ptrs.push_back(h.c_str());
         canary_set_hotwords(ctx_, hw_ptrs.empty() ? nullptr : hw_ptrs.data(), (int)hw_ptrs.size(),
-                            params.hotwords_boost);
+                            params.hotwords_boost, 0.0f);
 
         // Resolve src/tgt language with the fallback chain:
         //   source_lang -> language

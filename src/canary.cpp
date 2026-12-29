@@ -1967,7 +1967,8 @@ extern "C" void canary_set_max_new_tokens(struct canary_context* ctx, int n) {
 // Term hints (Context-Assist). A form goes into the trie whole or not at all:
 // core_context_bias::tokenize_spm_form drops a form the SentencePiece vocab
 // does not cover, and the EOS piece is kept out of every form.
-extern "C" int canary_set_hotwords(struct canary_context* ctx, const char** hotwords, int n_hotwords, float boost) {
+extern "C" int canary_set_hotwords(struct canary_context* ctx, const char** hotwords, int n_hotwords, float boost,
+                                   float conf_margin) {
     if (!ctx)
         return -1;
     ctx->hotword_trie = core_context_bias::Trie{};
@@ -1991,6 +1992,7 @@ extern "C" int canary_set_hotwords(struct canary_context* ctx, const char** hotw
     ctx->hotword_trie.build_failure_links();
     ctx->hotword_trie.fold_case(ctx->vocab.id_to_token, eos);
     ctx->hotword_trie.load_tuning();
+    ctx->hotword_trie.conf_margin = conf_margin;
     if (ctx->params.verbosity >= 1)
         fprintf(stderr, "canary: hotwords inserted %d of %d form(s), boost %.1f\n", ctx->hotwords_inserted,
                 n_hotwords, (double)ctx->hotword_boost);

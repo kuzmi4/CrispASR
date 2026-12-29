@@ -2179,11 +2179,14 @@ struct crispasr_session {
     // are injected into the ask prompt.
     std::string hotwords;
     float hotwords_boost = 1.5f;
-    // Context-Assist (S6, F1): the (string, boost) pair the Parakeet/GigaAM trie
-    // was last built for — a repeat call skips re-tokenizing; the empty string
-    // resets it. hotwords_inserted is what the backend setter returned.
+    float hotwords_conf_margin = 0.0f;
+    // Context-Assist (S6, F1): the (string, boost, conf_margin) triple the
+    // Parakeet/GigaAM trie was last built for — a repeat call skips
+    // re-tokenizing; the empty string resets it. hotwords_inserted is what the
+    // backend setter returned.
     std::string hotwords_built;
     float hotwords_built_boost = 0.0f;
+    float hotwords_built_conf_margin = 0.0f;
     int hotwords_inserted = 0;
     int hotwords_builds = 0; // trie builds, read by tests only
 
@@ -12235,11 +12238,13 @@ CA_EXPORT float* crispasr_session_speech_to_speech(crispasr_session* s, const fl
 // Hotwords / contextual biasing — session-level setter.
 // =========================================================================
 
-CA_EXPORT int crispasr_session_set_hotwords(crispasr_session* s, const char* hotwords, float boost) {
-    if (!s)
+CA_EXPORT int crispasr_session_set_hotwords_with_margin(crispasr_session* s, const char* hotwords, float boost,
+                                                        float conf_margin) {
+    if (!s || !std::isfinite(conf_margin) || conf_margin < 0.0f)
         return -1;
     s->hotwords = hotwords ? hotwords : "";
     s->hotwords_boost = boost > 0.0f ? boost : 1.5f;
+    s->hotwords_conf_margin = conf_margin;
 
     // Parakeet, GigaAM, Canary, Nemotron and Cohere Transcribe 2 bias decoding with their own trie. `set` is the backend
     // setter: it returns the number of inserted forms, or -2 when the model has no
@@ -12247,12 +12252,13 @@ CA_EXPORT int crispasr_session_set_hotwords(crispasr_session* s, const char* hot
     // the string is not kept, so it never reaches the ask prompt either.
     auto apply = [s](auto set) -> int {
         if (s->hotwords.empty()) {
-            set(nullptr, 0, 0.0f);
+            set(nullptr, 0, 0.0f, 0.0f);
             s->hotwords_built.clear();
             s->hotwords_inserted = 0;
             return 0;
         }
-        if (s->hotwords == s->hotwords_built && s->hotwords_boost == s->hotwords_built_boost)
+        if (s->hotwords == s->hotwords_built && s->hotwords_boost == s->hotwords_built_boost &&
+            s->hotwords_conf_margin == s->hotwords_built_conf_margin)
             return 0;
         // Parse comma-separated hotwords into an array of C strings.
         std::vector<std::string> hw_strings;
@@ -12269,9 +12275,9 @@ CA_EXPORT int crispasr_session_set_hotwords(crispasr_session* s, const char* hot
         ptrs.reserve(hw_strings.size());
         for (auto& w : hw_strings)
             ptrs.push_back(w.c_str());
-        const int n = set(ptrs.data(), (int)ptrs.size(), s->hotwords_boost);
+        const int n = set(ptrs.data(), (int)ptrs.size(), s->hotwords_boost, s->hotwords_conf_margin);
         if (n < 0) {
-            set(nullptr, 0, 0.0f);
+            set(nullptr, 0, 0.0f, 0.0f);
             s->hotwords.clear();
             s->hotwords_built.clear();
             s->hotwords_inserted = 0;
@@ -12280,37 +12286,52 @@ CA_EXPORT int crispasr_session_set_hotwords(crispasr_session* s, const char* hot
         s->hotwords_builds++;
         s->hotwords_built = s->hotwords;
         s->hotwords_built_boost = s->hotwords_boost;
+        s->hotwords_built_conf_margin = s->hotwords_conf_margin;
         s->hotwords_inserted = n;
         return 0;
     };
 
 #ifdef CA_HAVE_PARAKEET
     if (s->parakeet_ctx)
-        return apply([s](const char** w, int n, float b) { return parakeet_set_hotwords(s->parakeet_ctx, w, n, b); });
+        return apply([s](const char** w, int n, float b, float m) {
+            return parakeet_set_hotwords(s->parakeet_ctx, w, n, b, m);
+        });
 #endif
 #ifdef CA_HAVE_GIGAAM
     if (s->gigaam_ctx)
-        return apply([s](const char** w, int n, float b) { return gigaam_set_hotwords(s->gigaam_ctx, w, n, b); });
+        return apply([s](const char** w, int n, float b, float m) {
+            return gigaam_set_hotwords(s->gigaam_ctx, w, n, b, m);
+        });
 #endif
 #ifdef CA_HAVE_CANARY
     if (s->canary_ctx)
-        return apply([s](const char** w, int n, float b) { return canary_set_hotwords(s->canary_ctx, w, n, b); });
+        return apply([s](const char** w, int n, float b, float m) {
+            return canary_set_hotwords(s->canary_ctx, w, n, b, m);
+        });
 #endif
 #ifdef CA_HAVE_NEMOTRON
     if (s->nemotron_ctx)
-        return apply([s](const char** w, int n, float b) { return nemotron_set_hotwords(s->nemotron_ctx, w, n, b); });
+        return apply([s](const char** w, int n, float b, float m) {
+            return nemotron_set_hotwords(s->nemotron_ctx, w, n, b, m);
+        });
 #endif
 #ifdef CA_HAVE_COHERE_V2
     // Cohere Transcribe 2: the same trie, biasing greedy decoding (an empty list clears it).
+    // Its AR decoder is not confidence-margin gated; conf_margin is ignored here.
     if (s->cohere_v2_ctx)
-        return apply(
-            [s](const char** w, int n, float b) { return cohere_v2_set_hotwords(s->cohere_v2_ctx, w, n, b); });
+        return apply([s](const char** w, int n, float b, float) {
+            return cohere_v2_set_hotwords(s->cohere_v2_ctx, w, n, b);
+        });
 #endif
 
     // For LLM backends, hotwords are injected into the ask prompt at
     // transcribe time. The stored string is consumed in the transcribe
     // dispatch path via s->hotwords. No immediate action needed.
     return 0;
+}
+
+CA_EXPORT int crispasr_session_set_hotwords(crispasr_session* s, const char* hotwords, float boost) {
+    return crispasr_session_set_hotwords_with_margin(s, hotwords, boost, 0.0f);
 }
 
 CA_EXPORT int crispasr_session_hotwords_inserted(crispasr_session* s) {

@@ -102,6 +102,7 @@ struct Trie {
     // frame. The margin gate is on by default (the 2026-11-25 A/B winner); the
     // ramp stays off unless asked for.
     float blank_margin = 0.5f; // nat; above this the step belongs to the decoder
+    float conf_margin = 0.0f;  // nat; skip a candidate more than this below the best non-blank; 0 = off
     float ramp_d = 0.0f;       // depth at which the ramp reaches `ramp_hi`; 0 = no ramp
     float ramp_hi = 1.0f;
     float ramp_lo = 1.0f;
@@ -331,6 +332,20 @@ inline bool apply_bias(const Trie& trie, const MatchState& st, float* logits, in
     if (blank_dominates(trie, logits, n_vocab, blank_id))
         return false;
 
+    // Confidence-margin gate: a continuation candidate farther than
+    // `conf_margin` below the best non-blank logit is left untouched. Computed
+    // once from the caller's logits, before any boost lands. `conf_margin = 0`
+    // (or an invalid blank / too small vocab) disables the gate.
+    const bool margin_gate = trie.conf_margin > 0.0f && n_vocab >= 2 && blank_id >= 0 && blank_id < n_vocab;
+    float best_nonblank = 0.0f;
+    if (margin_gate) {
+        best_nonblank = logits[blank_id == 0 ? 1 : 0];
+        for (int v = 0; v < n_vocab; v++)
+            if (v != blank_id && logits[v] > best_nonblank)
+                best_nonblank = logits[v];
+    }
+    const auto gated = [&](int32_t id) { return margin_gate && best_nonblank - logits[id] > trie.conf_margin; };
+
     if (trie.text_mode()) {
         const int depth = trie.text[(size_t)st.node].depth;
         if (depth < 2)
@@ -348,7 +363,9 @@ inline bool apply_bias(const Trie& trie, const MatchState& st, float* logits, in
                 if (it == trie.vocab_nodes[(size_t)v].next.end())
                     continue;
                 for (int32_t id : trie.vocab_ids[(size_t)it->second]) {
-                    if (id < n_vocab) {
+                    if (id >= 0 && id < n_vocab) {
+                        if (gated(id))
+                            continue;
                         logits[id] += boost;
                         changed = changed || boost != 0.0f;
                     }
@@ -364,6 +381,8 @@ inline bool apply_bias(const Trie& trie, const MatchState& st, float* logits, in
     for (int cur = st.node; cur != 0; cur = trie.nodes[cur].fail) {
         for (const auto& [tid, child_idx] : trie.nodes[cur].children) {
             if (tid >= 0 && tid < n_vocab) {
+                if (gated(tid))
+                    continue;
                 // Boost = default_boost (for prefix continuation) + the endpoint boost of
                 // this child alone: the loop already visits suffix matches itself, and the
                 // aggregate `boost` would count them a second time.

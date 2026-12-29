@@ -99,8 +99,10 @@ void nemotron_set_maes(struct nemotron_context* ctx, bool enable, int num_steps,
 // boosts a form's first token and never overrides a blank that wins without
 // hints. The state starts at the trie root on every call. n_hotwords <= 0 clears
 // the trie. Returns the number of inserted forms, -2 when the model has no vocab,
-// -1 on bad arguments.
-int nemotron_set_hotwords(struct nemotron_context* ctx, const char** hotwords, int n_hotwords, float boost);
+// -1 on bad arguments. conf_margin > 0 gates each continuation candidate by
+// best_nonblank - logit (0 = off), set after load_tuning().
+int nemotron_set_hotwords(struct nemotron_context* ctx, const char** hotwords, int n_hotwords, float boost,
+                          float conf_margin);
 
 // Vocabulary helpers
 int nemotron_n_vocab(struct nemotron_context* ctx);

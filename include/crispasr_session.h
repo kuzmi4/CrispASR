@@ -587,8 +587,16 @@ CRISPASR_SESSION_API float* crispasr_session_speech_to_speech(crispasr_session* 
 // Comma-separated hint forms; boost <= 0 means 1.5. Returns 0 on success (also
 // when the string is cleared), -1 on s == NULL, -2 when the model has no hint
 // support (GigaAM outside rnnt + SentencePiece; the string is then dropped).
-// Parakeet/GigaAM rebuild their trie only when the (string, boost) pair changes.
+// Parakeet/GigaAM rebuild their trie only when the (string, boost) triple changes.
 CRISPASR_SESSION_API int crispasr_session_set_hotwords(crispasr_session* s, const char* hotwords, float boost);
+// Same as crispasr_session_set_hotwords plus a confidence-margin gate:
+// conf_margin > 0 skips boosting a continuation candidate when
+// best_nonblank_logit - candidate_logit > conf_margin (0 = old behavior).
+// conf_margin must be finite and >= 0; an invalid value returns -1 and leaves
+// the session state unchanged. The trie rebuilds when string, boost or
+// conf_margin changes.
+CRISPASR_SESSION_API int crispasr_session_set_hotwords_with_margin(crispasr_session* s, const char* hotwords,
+                                                                    float boost, float conf_margin);
 // Forms the last successful set_hotwords put into the Parakeet/GigaAM trie (a
 // form not covered whole by the model vocab is dropped); 0 after clearing and for
 // other backends, -1 on s == NULL.

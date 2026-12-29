@@ -363,6 +363,85 @@ TEST_CASE("blank gate: no bias when blank wins unbiased", "[context_bias]") {
     REQUIRE(off[2] > off[blank]);
 }
 
+TEST_CASE("confidence margin gate: ID mode skips candidates too far below the best non-blank", "[context_bias]") {
+    Trie trie;
+    trie.insert({1, 2}, 5.0f);
+    trie.insert({1, 3}, 5.0f);
+    trie.build_failure_links();
+    trie.conf_margin = 0.2f;
+    MatchState st;
+    advance(trie, st, 1);
+    const int V = 10, blank = 9;
+
+    std::vector<float> logits(V, 0.0f);
+    logits[4] = 2.0f; // best non-blank, not a candidate
+    logits[2] = 1.9f; // gap 0.1 <= 0.2 -> boosted (2 + endpoint 5)
+    logits[3] = 1.5f; // gap 0.5 > 0.2 -> untouched
+    apply_bias(trie, st, logits.data(), V, 2.0f, blank);
+    REQUIRE(logits[2] == 1.9f + 7.0f);
+    REQUIRE(logits[3] == 1.5f);
+    REQUIRE(logits[4] == 2.0f);
+    REQUIRE(logits[blank] == 0.0f);
+
+    // Blank is excluded from the best non-blank: a high blank does not gate.
+    Trie high_blank = trie;
+    high_blank.blank_margin = 100.0f;
+    std::fill(logits.begin(), logits.end(), 0.0f);
+    logits[blank] = 10.0f;
+    logits[4] = 2.0f;
+    logits[2] = 1.9f; // gap to best non-blank 0.1 -> boosted
+    logits[3] = 1.0f; // gap 1.0 -> untouched
+    apply_bias(high_blank, st, logits.data(), V, 2.0f, blank);
+    REQUIRE(logits[2] == 1.9f + 7.0f);
+    REQUIRE(logits[3] == 1.0f);
+    REQUIRE(logits[blank] == 10.0f);
+
+    // margin 0 restores the old behavior: both candidates take the boost.
+    Trie old = trie;
+    old.conf_margin = 0.0f;
+    std::fill(logits.begin(), logits.end(), 0.0f);
+    logits[4] = 2.0f;
+    logits[2] = 1.0f;
+    logits[3] = 0.0f;
+    apply_bias(old, st, logits.data(), V, 2.0f, blank);
+    REQUIRE(logits[2] == 1.0f + 7.0f);
+    REQUIRE(logits[3] == 7.0f);
+}
+
+TEST_CASE("confidence margin gate: ID mode handles invalid blank and tiny vocab safely", "[context_bias]") {
+    Trie trie;
+    trie.insert({1, 2}, 5.0f);
+    trie.build_failure_links();
+    trie.conf_margin = 0.2f;
+    MatchState st;
+    advance(trie, st, 1);
+    const int V = 10;
+
+    // -1 and >= n_vocab disable both gates: the boost lands despite the gap.
+    for (int blank : {-1, V}) {
+        std::vector<float> logits(V, 0.0f);
+        logits[4] = 5.0f;
+        apply_bias(trie, st, logits.data(), V, 2.0f, blank);
+        REQUIRE(logits[2] == 7.0f);
+    }
+
+    // n_vocab < 2: the candidate is out of range and the gate is off.
+    float one[1] = {0.0f};
+    apply_bias(trie, st, one, 1, 2.0f, 0);
+    REQUIRE(one[0] == 0.0f);
+
+    // An out-of-range candidate id is still ignored with the gate on.
+    Trie big;
+    big.insert({1, 999}, 5.0f);
+    big.build_failure_links();
+    big.conf_margin = 0.2f;
+    MatchState st2;
+    advance(big, st2, 1);
+    std::vector<float> logits(V, 0.0f);
+    apply_bias(big, st2, logits.data(), V, 2.0f, 9);
+    REQUIRE(std::accumulate(logits.begin(), logits.end(), 0.0f) == 0.0f);
+}
+
 // ── Text mode (fold_case) ────────────────────────────────────────────
 
 namespace {
@@ -468,6 +547,106 @@ TEST_CASE("fold_case: the blank gate holds in text mode", "[context_bias]") {
     pause[kTextBlank] = 3.0f;
     apply_bias(trie, st, pause.data(), (int)pause.size(), 2.0f, kTextBlank);
     REQUIRE(pause[2] == 0.0f);
+}
+
+// Confidence-margin gate, text mode: candidates more than conf_margin
+// below the best non-blank logit stay untouched; margin 0 keeps the old path.
+TEST_CASE("confidence margin gate: text mode gates each candidate by one best non-blank", "[context_bias]") {
+    Trie trie = text_trie({"Сре"}, 5.0f);
+    trie.conf_margin = 0.2f;
+    MatchState st;
+    advance(trie, st, 1); // ▁С — depth 2; candidates: ре (2), Р (3), р (7)
+
+    // Best non-blank `э` (10) is 2.0. Both candidates at 1.9 are inside the
+    // margin and take the flat boost, even though boosting the first one raises
+    // its logit above the earlier best value: the best is computed once.
+    std::vector<float> logits(kText.size(), 0.0f);
+    logits[10] = 2.0f;
+    logits[2] = 1.9f;
+    logits[7] = 1.9f;
+    logits[3] = 1.5f; // gap 0.5 > 0.2 -> untouched
+    apply_bias(trie, st, logits.data(), (int)logits.size(), 2.0f, kTextBlank);
+    REQUIRE(logits[2] == 1.9f + 2.0f);
+    REQUIRE(logits[7] == 1.9f + 2.0f);
+    REQUIRE(logits[3] == 1.5f);
+    REQUIRE(logits[10] == 2.0f);
+    REQUIRE(logits[kTextBlank] == 0.0f);
+}
+
+TEST_CASE("confidence margin gate: text mode excludes blank and 0 restores old behavior", "[context_bias]") {
+    Trie trie = text_trie({"Сре"}, 5.0f);
+    trie.blank_margin = 100.0f; // keep the blank gate open for a high blank
+    trie.conf_margin = 0.2f;
+    MatchState st;
+    advance(trie, st, 1);
+
+    // Blank at 10 is the global best, but only non-blank tokens count.
+    std::vector<float> logits(kText.size(), 0.0f);
+    logits[kTextBlank] = 10.0f;
+    logits[10] = 2.0f;
+    logits[2] = 1.9f; // gap to the best non-blank 0.1 -> boosted
+    logits[3] = 1.0f; // gap 1.0 -> untouched
+    apply_bias(trie, st, logits.data(), (int)logits.size(), 2.0f, kTextBlank);
+    REQUIRE(logits[2] == 1.9f + 2.0f);
+    REQUIRE(logits[3] == 1.0f);
+    REQUIRE(logits[kTextBlank] == 10.0f);
+
+    // margin 0: the gate is off, both continue the form.
+    Trie old = trie;
+    old.conf_margin = 0.0f;
+    std::fill(logits.begin(), logits.end(), 0.0f);
+    logits[kTextBlank] = 10.0f;
+    logits[10] = 2.0f;
+    logits[2] = 1.9f;
+    logits[3] = 1.0f;
+    apply_bias(old, st, logits.data(), (int)logits.size(), 2.0f, kTextBlank);
+    REQUIRE(logits[2] == 1.9f + 2.0f);
+    REQUIRE(logits[3] == 1.0f + 2.0f);
+}
+
+TEST_CASE("confidence margin gate: text mode leaves root, shallow depth and no match unchanged", "[context_bias]") {
+    Trie trie = text_trie({"Сре"}, 5.0f);
+    trie.conf_margin = 0.2f;
+    MatchState st;
+    std::vector<float> logits(kText.size(), 0.0f);
+    logits[10] = 2.0f;
+    logits[2] = 0.0f;
+    const auto before = logits;
+
+    apply_bias(trie, st, logits.data(), (int)logits.size(), 2.0f, kTextBlank); // root
+    REQUIRE(logits == before);
+
+    advance(trie, st, 9); // lone ▁: depth 1
+    apply_bias(trie, st, logits.data(), (int)logits.size(), 2.0f, kTextBlank);
+    REQUIRE(logits == before);
+
+    st.reset();
+    advance(trie, st, 5); // ▁и — not a form start, state back at the root
+    apply_bias(trie, st, logits.data(), (int)logits.size(), 2.0f, kTextBlank);
+    REQUIRE(logits == before);
+}
+
+TEST_CASE("confidence margin gate: text mode handles invalid blank and tiny vocab safely", "[context_bias]") {
+    Trie trie = text_trie({"Сре"}, 5.0f);
+    trie.conf_margin = 0.2f;
+    MatchState st;
+    advance(trie, st, 1);
+
+    // -1 and >= n_vocab disable both gates: the boost lands despite the gap.
+    for (int blank : {-1, (int)kText.size()}) {
+        std::vector<float> logits(kText.size(), 0.0f);
+        logits[10] = 5.0f;
+        apply_bias(trie, st, logits.data(), (int)logits.size(), 2.0f, blank);
+        REQUIRE(logits[2] == 2.0f);
+    }
+
+    // n_vocab < 2: candidates are out of range and the gate is off.
+    float one[1] = {0.0f};
+    apply_bias(trie, st, one, 1, 2.0f, 0);
+    REQUIRE(one[0] == 0.0f);
+    float none[1] = {0.0f};
+    apply_bias(trie, st, none, 0, 2.0f, 0);
+    REQUIRE(none[0] == 0.0f);
 }
 
 // ── Env-driven tuning (Context-Assist: margin gate, depth ramp) ───────

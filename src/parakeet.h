@@ -159,7 +159,10 @@ bool parakeet_predictor_is_kda(const struct parakeet_context* ctx);
 // an active hotword prefix get a log-prob boost. Call before transcribe.
 // Returns the number of forms inserted (a form not covered by the vocab whole
 // is dropped), 0 after clearing (NULL/empty list), -1 when ctx is NULL.
-int parakeet_set_hotwords(struct parakeet_context* ctx, const char** hotwords, int n_hotwords, float boost);
+// conf_margin > 0 gates each continuation candidate by best_nonblank - logit
+// (0 = off), set after load_tuning().
+int parakeet_set_hotwords(struct parakeet_context* ctx, const char** hotwords, int n_hotwords, float boost,
+                          float conf_margin);
 
 // Context-Assist (F5): failure injection, armed by the session from
 // CRISPASR_SIMULATE_* for one transcribe* call. 0 — off; 1 — every encoder

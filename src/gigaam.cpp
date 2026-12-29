@@ -2302,7 +2302,8 @@ extern "C" int gigaam_est_enc_frames(struct gigaam_context* ctx, int n_samples) 
     return hp.zapformer ? gigaam_zap_frames(T_mel) : gigaam_subsampled_len(hp, T_mel);
 }
 
-extern "C" int gigaam_set_hotwords(struct gigaam_context* ctx, const char** words, int n, float boost) {
+extern "C" int gigaam_set_hotwords(struct gigaam_context* ctx, const char** words, int n, float boost,
+                                   float conf_margin) {
     if (!ctx)
         return -1;
     if (!words || n <= 0) {
@@ -2329,6 +2330,7 @@ extern "C" int gigaam_set_hotwords(struct gigaam_context* ctx, const char** word
     ctx->hotword_trie = core_context_bias::build_trie(list, tokenize, boost);
     ctx->hotword_trie.fold_case(ctx->vocab.id_to_token, (int32_t)ctx->model.hparams.blank_id);
     ctx->hotword_trie.load_tuning();
+    ctx->hotword_trie.conf_margin = conf_margin;
     return inserted;
 }
 

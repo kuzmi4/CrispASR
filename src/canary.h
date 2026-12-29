@@ -109,7 +109,10 @@ void canary_set_max_new_tokens(struct canary_context* ctx, int n);
 // starts at the trie root on every chunk. n_hotwords <= 0 clears the trie.
 // Returns the number of inserted forms, -2 when the model has no SentencePiece
 // hint support (the form would not survive the vocab), -1 on bad arguments.
-int canary_set_hotwords(struct canary_context* ctx, const char** hotwords, int n_hotwords, float boost);
+// conf_margin > 0 gates each continuation candidate by best_nonblank - logit
+// (0 = off), set after load_tuning().
+int canary_set_hotwords(struct canary_context* ctx, const char** hotwords, int n_hotwords, float boost,
+                        float conf_margin);
 // Forms the last successful canary_set_hotwords put into the trie.
 int canary_hotwords_inserted(struct canary_context* ctx);
 
