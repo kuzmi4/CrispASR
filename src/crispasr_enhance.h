@@ -32,3 +32,33 @@ struct CrispasrEnhanceOptions {
 /// when `opts.verbose` is true, and `out` is left untouched.
 bool crispasr_enhance_audio(const float* in_samples, int n_samples, float* out_samples,
                             const CrispasrEnhanceOptions& opts);
+
+// ---------------------------------------------------------------------------
+// Stateful streaming RNNoise (Context-Assist).
+//
+// One handle keeps ONE persistent 16 kHz <-> 48 kHz resampler pair and ONE
+// persistent RNNoise DenoiseState. Input is consumed as a continuous stream:
+// 480-sample / 10 ms RNNoise frames always sit on the absolute 48 kHz
+// timeline, so changing the caller's chunk sizes never moves a frame boundary
+// or resets state. The C ABI wrappers live in crispasr_c_api.cpp as
+// `crispasr_enhance_rnnoise_stream_*`; the contract (arguments, emitted
+// counts, error codes) is documented in include/crispasr_session.h.
+// ---------------------------------------------------------------------------
+
+enum CrispasrEnhanceStreamStatus {
+    kCrispasrEnhanceStreamInvalidArgs = -1,
+    kCrispasrEnhanceStreamOutCapTooSmall = -2,
+    kCrispasrEnhanceStreamInternalError = -3,
+};
+
+// Upper bound for one process() call (matches
+// CRISPASR_ENHANCE_RNNOISE_STREAM_MAX_SAMPLES in crispasr_session.h).
+constexpr int32_t kCrispasrEnhanceStreamMaxSamples = 1 << 26;
+
+struct CrispasrEnhanceStream;
+
+CrispasrEnhanceStream* crispasr_enhance_stream_create();
+void crispasr_enhance_stream_destroy(CrispasrEnhanceStream* stream);
+int32_t crispasr_enhance_stream_process(CrispasrEnhanceStream* stream, const float* in_samples, int32_t n_samples,
+                                        float* out_samples, int32_t out_cap);
+int32_t crispasr_enhance_stream_flush(CrispasrEnhanceStream* stream, float* out_samples, int32_t out_cap);

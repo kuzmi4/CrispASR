@@ -9699,6 +9699,57 @@ CA_EXPORT int crispasr_enhance_audio_rnnoise(const float* in_pcm, int32_t n_samp
 }
 
 // ---------------------------------------------------------------------------
+// Stateful streaming RNNoise (Context-Assist) — backs the
+// `crispasr_enhance_rnnoise_stream_*` declarations in crispasr_session.h.
+// One handle owns a persistent 16 kHz <-> 48 kHz resampler pair and one
+// persistent DenoiseState; the batch API above is unchanged. Return values
+// are emitted sample counts (>= 0) or the negative error codes documented in
+// the header (-1 invalid args/state, -2 out_cap too small, -3 internal
+// failure). Fail-open stays with the caller.
+// ---------------------------------------------------------------------------
+CA_EXPORT crispasr_enhance_rnnoise_stream* crispasr_enhance_rnnoise_stream_new(void) {
+#if defined(CRISPASR_RNNOISE)
+    return reinterpret_cast<crispasr_enhance_rnnoise_stream*>(crispasr_enhance_stream_create());
+#else
+    return nullptr; // RNNoise not compiled on this platform
+#endif
+}
+
+CA_EXPORT void crispasr_enhance_rnnoise_stream_free(crispasr_enhance_rnnoise_stream* stream) {
+#if defined(CRISPASR_RNNOISE)
+    crispasr_enhance_stream_destroy(reinterpret_cast<CrispasrEnhanceStream*>(stream));
+#else
+    (void)stream;
+#endif
+}
+
+CA_EXPORT int32_t crispasr_enhance_rnnoise_stream_process(crispasr_enhance_rnnoise_stream* stream,
+                                                           const float* in_pcm, int32_t n_samples, float* out_pcm,
+                                                           int32_t out_cap) {
+#if defined(CRISPASR_RNNOISE)
+    return crispasr_enhance_stream_process(reinterpret_cast<CrispasrEnhanceStream*>(stream), in_pcm, n_samples,
+                                           out_pcm, out_cap);
+#else
+    (void)in_pcm;
+    (void)n_samples;
+    (void)out_pcm;
+    (void)out_cap;
+    return stream == nullptr ? -1 : -3; // RNNoise not compiled on this platform
+#endif
+}
+
+CA_EXPORT int32_t crispasr_enhance_rnnoise_stream_flush(crispasr_enhance_rnnoise_stream* stream, float* out_pcm,
+                                                        int32_t out_cap) {
+#if defined(CRISPASR_RNNOISE)
+    return crispasr_enhance_stream_flush(reinterpret_cast<CrispasrEnhanceStream*>(stream), out_pcm, out_cap);
+#else
+    (void)out_pcm;
+    (void)out_cap;
+    return stream == nullptr ? -1 : -3; // RNNoise not compiled on this platform
+#endif
+}
+
+// ---------------------------------------------------------------------------
 // Text-LID (P13.5 Phase 7 — downstream consumers' text-LID needs).
 //
 // Wraps the existing internal `text_lid_dispatch.h` façade (CLD3 +

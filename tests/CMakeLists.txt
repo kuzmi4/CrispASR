@@ -7300,10 +7300,17 @@ add_test(NAME test-vad-failure COMMAND test-vad-failure "[vad_failure]"
          WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}")
 set_tests_properties(test-vad-failure PROPERTIES LABELS "unit;context-assist")
 
+# ─── test - rnnoise - stream — Context-Assist: stateful streaming RNNoise C ABI
+add_executable(test-rnnoise-stream test_rnnoise_stream.cpp)
+target_include_directories(test-rnnoise-stream PRIVATE ${PROJECT_SOURCE_DIR}/include)
+target_link_libraries(test-rnnoise-stream PRIVATE Catch2::Catch2WithMain crispasr-lib)
+add_test(NAME test-rnnoise-stream COMMAND test-rnnoise-stream "[rnnoise_stream]")
+set_tests_properties(test-rnnoise-stream PROPERTIES LABELS "unit;context-assist" SKIP_RETURN_CODE 4)
+
 # Context-Assist fork: build only the tests labelled `context-assist` (CI job `test`).
 add_custom_target(context-assist-tests)
 add_dependencies(context-assist-tests test-context-bias test-beam-logit-bias test-hotwords-live test-rnnt-greedy
-    test-session-contract-live test-vad-failure)
+    test-session-contract-live test-vad-failure test-rnnoise-stream)
 # #540: actual upstream CSGU/merge fixtures, including normalization at edges.
 add_executable(test-dolphin-depthwise test-dolphin-depthwise.cpp)
 target_include_directories(test-dolphin-depthwise PRIVATE ${PROJECT_SOURCE_DIR}/src)

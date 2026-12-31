@@ -43,6 +43,8 @@ struct crispasr_diarize_seg_abi;
 typedef struct crispasr_diarize_seg_abi crispasr_diarize_seg_abi;
 struct crispasr_diarize_turn_abi;
 typedef struct crispasr_diarize_turn_abi crispasr_diarize_turn_abi;
+struct crispasr_enhance_rnnoise_stream;
+typedef struct crispasr_enhance_rnnoise_stream crispasr_enhance_rnnoise_stream;
 struct crispasr_open_params_v1;
 typedef struct crispasr_open_params_v1 crispasr_open_params_v1;
 struct crispasr_session;
@@ -346,6 +348,86 @@ CRISPASR_SESSION_API int crispasr_detect_language_pcm(const float* samples, int3
 // Resampling to RNNoise's internal 48 kHz rate and back is handled internally.
 CRISPASR_SESSION_API int crispasr_enhance_audio_rnnoise(const float* in_pcm, int32_t n_samples, float* out_pcm,
                                                         int32_t out_cap);
+
+// ---------------------------------------------------------------------------
+// Context-Assist: stateful streaming RNNoise denoiser.
+//
+// `crispasr_enhance_audio_rnnoise` above is batch-only: it builds a fresh
+// RNNoise state and fresh resamplers on every call, so consecutive chunks of
+// one recording get independent state and a cold start. A stream handle keeps
+// ONE persistent 16 kHz <-> 48 kHz resampler pair and ONE persistent RNNoise
+// DenoiseState for its lifetime and processes the input as one continuous
+// stream:
+//   * input and output are 16 kHz mono float32 in [-1, 1];
+//   * internally 16 kHz is upsampled to 48 kHz, RNNoise runs on its fixed
+//     480-sample / 10 ms frames on the absolute stream timeline (frame
+//     boundaries never move when the caller changes chunk sizes), and the
+//     result is downsampled back to 16 kHz;
+//   * causal (no lookahead): process() reads only the samples passed to it.
+//     One completed 160-sample input frame (480 samples at 48 kHz) yields 160
+//     output samples, so one process() call emits between 0 and
+//     n_samples + 159 samples.
+//
+// Chunk invariance: feeding the same input with any split across process()
+// calls and flushing produces the same output stream. Concatenated output is
+// bit-identical across chunkings on one build; the documented tolerance is
+// <= 1e-6 to allow future floating-point reordering.
+//
+// Total length: over a complete stream, sum(process emitted) + flush emitted
+// == total input samples. After N input samples process() has emitted
+// 160 * floor(N / 160); flush() zero-pads and denoises the final partial
+// frame and emits the remaining N % 160 (0..159) samples.
+//
+// Handles are independent and own no global state; use one handle per stream
+// and call it from one thread at a time. The caller keeps fail-open policy
+// (fall back to raw PCM on any error); the library reports the error.
+//
+// Signatures and return values:
+//   crispasr_enhance_rnnoise_stream_new(void)
+//     Returns a new handle, or NULL when allocation or RNNoise/resampler
+//     initialisation fails, or when the library was built without RNNoise
+//     (Windows/MSVC).
+//   crispasr_enhance_rnnoise_stream_free(stream)
+//     Releases the handle; NULL is a no-op.
+//   crispasr_enhance_rnnoise_stream_process(stream, in_pcm, n_samples,
+//                                           out_pcm, out_cap)
+//     Consumes exactly n_samples input samples (0 <= n_samples <=
+//     CRISPASR_ENHANCE_RNNOISE_STREAM_MAX_SAMPLES) and writes every output
+//     sample currently available into out_pcm. out_cap must be at least the
+//     number this call emits (allocate n_samples + 160 to always fit); if it
+//     is too small, -2 is returned and the handle is unchanged, so the call
+//     can be retried with a larger buffer. Returns the number of samples
+//     written (>= 0) or a negative error code.
+//   crispasr_enhance_rnnoise_stream_flush(stream, out_pcm, out_cap)
+//     Ends the stream: zero-pads and denoises the final partial frame, writes
+//     the remaining 0..159 samples (out_cap >= 160 always suffices), and marks
+//     the handle finished. Returns the number of samples written (>= 0) or a
+//     negative error code. A second flush() returns 0; process() after flush()
+//     returns -1.
+//
+// Error codes (returned by process() and flush() as negative counts):
+//   * -1: invalid arguments or state - NULL handle, NULL in_pcm with
+//         n_samples > 0, NULL out_pcm with out_cap > 0, n_samples < 0,
+//         n_samples > CRISPASR_ENHANCE_RNNOISE_STREAM_MAX_SAMPLES, out_cap < 0,
+//         or process() after flush(). The handle is unchanged.
+//   * -2: out_cap is smaller than the output this call would emit. The handle
+//         is unchanged; retry with a larger buffer.
+//   * -3: internal resampler or RNNoise failure (including an earlier failure
+//         on this handle). Free the handle.
+// ---------------------------------------------------------------------------
+
+// Upper bound for one crispasr_enhance_rnnoise_stream_process() call
+// (~70 minutes of 16 kHz audio); larger lengths are rejected with -1. A
+// stream may still be fed with any number of calls.
+#define CRISPASR_ENHANCE_RNNOISE_STREAM_MAX_SAMPLES (1 << 26)
+
+CRISPASR_SESSION_API crispasr_enhance_rnnoise_stream* crispasr_enhance_rnnoise_stream_new(void);
+CRISPASR_SESSION_API void crispasr_enhance_rnnoise_stream_free(crispasr_enhance_rnnoise_stream* stream);
+CRISPASR_SESSION_API int32_t crispasr_enhance_rnnoise_stream_process(crispasr_enhance_rnnoise_stream* stream,
+                                                                     const float* in_pcm, int32_t n_samples,
+                                                                     float* out_pcm, int32_t out_cap);
+CRISPASR_SESSION_API int32_t crispasr_enhance_rnnoise_stream_flush(crispasr_enhance_rnnoise_stream* stream,
+                                                                   float* out_pcm, int32_t out_cap);
 CRISPASR_SESSION_API int crispasr_text_detect_language(const char* text, const char* model_path, int32_t n_threads,
                                                        char* out_label_buf, int32_t out_label_cap,
                                                        float* out_confidence);

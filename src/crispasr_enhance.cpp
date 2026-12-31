@@ -17,6 +17,7 @@ extern "C" {
 #include <cstdio>
 #include <cstring>
 #include <limits>
+#include <new>
 #include <vector>
 
 namespace {
@@ -146,4 +147,226 @@ bool crispasr_enhance_audio(const float* in_samples, int n_samples, float* out_s
         return enhance_rnnoise(in_samples, n_samples, out_samples, opts.verbose);
     }
     return false;
+}
+
+// ---------------------------------------------------------------------------
+// Stateful streaming RNNoise (Context-Assist): one persistent 16 kHz <-> 48 kHz
+// resampler pair and one persistent DenoiseState per handle. The batch path
+// above is untouched.
+//
+// 16 kHz input is upsampled 3x to 48 kHz; every 160 input samples complete one
+// 480-sample RNNoise frame on the absolute stream timeline (never restarted at
+// a chunk boundary), and each denoised 480-sample frame downsamples to exactly
+// 160 output samples. Chunking therefore cannot move a frame boundary: the
+// concatenated process()+flush() output is the same sequence for any chunking.
+// ---------------------------------------------------------------------------
+
+namespace {
+
+// Internal resampler block (20 ms @ 16 kHz): small enough for wasm/shallow
+// stacks, large enough to keep the per-call loop cheap.
+constexpr int kStreamBlockInput = 320;
+constexpr int kStreamBlockOutput = kStreamBlockInput * 3;
+constexpr uint64_t kStreamInputPerFrame = 160; // 480 samples at 48 kHz / 3
+constexpr uint64_t kStreamOutputPerFrame = 160;
+
+} // namespace
+
+struct CrispasrEnhanceStream {
+    ma_resampler up;   // 16 kHz -> 48 kHz, persistent
+    ma_resampler down; // 48 kHz -> 16 kHz, persistent
+    DenoiseState* rnnoise = nullptr;
+    float frame[kRnnoiseFrameSize] = {0.0f}; // 48 kHz accumulation
+    int frame_fill = 0;                      // samples currently in `frame`
+    uint64_t total_in = 0;                   // 16 kHz samples consumed
+    uint64_t total_out = 0;                  // 16 kHz samples emitted
+    bool up_ready = false;
+    bool down_ready = false;
+    bool flushed = false;
+    bool failed = false;
+};
+
+namespace {
+
+// Denoise the complete 480-sample frame in `frame` and downsample it into
+// `down_out` (capacity kRnnoiseFrameSize). Resets frame_fill on success.
+int32_t stream_denoise_frame(CrispasrEnhanceStream* s, float* down_out, uint64_t* down_count) {
+    for (int i = 0; i < kRnnoiseFrameSize; ++i)
+        s->frame[i] *= kRnnoiseScale;
+    rnnoise_process_frame(s->rnnoise, s->frame, s->frame);
+    for (int i = 0; i < kRnnoiseFrameSize; ++i)
+        s->frame[i] /= kRnnoiseScale;
+
+    ma_uint64 frames_in = static_cast<ma_uint64>(kRnnoiseFrameSize);
+    ma_uint64 frames_out = static_cast<ma_uint64>(kRnnoiseFrameSize);
+    ma_result rc = ma_resampler_process_pcm_frames(&s->down, s->frame, &frames_in, down_out, &frames_out);
+    if (rc != MA_SUCCESS || frames_in != static_cast<ma_uint64>(kRnnoiseFrameSize) ||
+        frames_out == 0 || frames_out > static_cast<ma_uint64>(kRnnoiseFrameSize)) {
+        s->failed = true;
+        return kCrispasrEnhanceStreamInternalError;
+    }
+    s->frame_fill = 0;
+    *down_count = static_cast<uint64_t>(frames_out);
+    return 0;
+}
+
+} // namespace
+
+CrispasrEnhanceStream* crispasr_enhance_stream_create() {
+    CrispasrEnhanceStream* s = new (std::nothrow) CrispasrEnhanceStream();
+    if (s == nullptr)
+        return nullptr;
+
+    ma_resampler_config up_cfg = ma_resampler_config_init(ma_format_f32, /*channels=*/1, kInputSampleRate,
+                                                          kRnnoiseSampleRate, ma_resample_algorithm_linear);
+    if (ma_resampler_init(&up_cfg, NULL, &s->up) != MA_SUCCESS) {
+        delete s;
+        return nullptr;
+    }
+    s->up_ready = true;
+
+    ma_resampler_config down_cfg = ma_resampler_config_init(ma_format_f32, /*channels=*/1, kRnnoiseSampleRate,
+                                                            kInputSampleRate, ma_resample_algorithm_linear);
+    if (ma_resampler_init(&down_cfg, NULL, &s->down) != MA_SUCCESS) {
+        ma_resampler_uninit(&s->up, NULL);
+        delete s;
+        return nullptr;
+    }
+    s->down_ready = true;
+
+    s->rnnoise = rnnoise_create(NULL);
+    if (s->rnnoise == nullptr) {
+        ma_resampler_uninit(&s->up, NULL);
+        ma_resampler_uninit(&s->down, NULL);
+        delete s;
+        return nullptr;
+    }
+    return s;
+}
+
+void crispasr_enhance_stream_destroy(CrispasrEnhanceStream* s) {
+    if (s == nullptr)
+        return;
+    if (s->rnnoise != nullptr)
+        rnnoise_destroy(s->rnnoise);
+    if (s->up_ready)
+        ma_resampler_uninit(&s->up, NULL);
+    if (s->down_ready)
+        ma_resampler_uninit(&s->down, NULL);
+    delete s;
+}
+
+int32_t crispasr_enhance_stream_process(CrispasrEnhanceStream* s, const float* in_samples, int32_t n_samples,
+                                        float* out_samples, int32_t out_cap) {
+    if (s == nullptr || s->rnnoise == nullptr)
+        return kCrispasrEnhanceStreamInvalidArgs;
+    if (s->failed)
+        return kCrispasrEnhanceStreamInternalError;
+    if (s->flushed)
+        return kCrispasrEnhanceStreamInvalidArgs;
+    if (n_samples < 0 || n_samples > kCrispasrEnhanceStreamMaxSamples || out_cap < 0)
+        return kCrispasrEnhanceStreamInvalidArgs;
+    if (n_samples > 0 && in_samples == nullptr)
+        return kCrispasrEnhanceStreamInvalidArgs;
+    if (out_cap > 0 && out_samples == nullptr)
+        return kCrispasrEnhanceStreamInvalidArgs;
+    if (static_cast<uint64_t>(n_samples) > std::numeric_limits<uint64_t>::max() - s->total_in)
+        return kCrispasrEnhanceStreamInternalError;
+
+    const uint64_t new_total_in = s->total_in + static_cast<uint64_t>(n_samples);
+    // Each completed 160-sample input frame emits exactly 160 output samples,
+    // independent of how the input is chunked across process() calls.
+    const uint64_t frames_before = s->total_in / kStreamInputPerFrame;
+    const uint64_t frames_after = new_total_in / kStreamInputPerFrame;
+    const uint64_t available = (frames_after - frames_before) * kStreamOutputPerFrame;
+    if (available > static_cast<uint64_t>(out_cap))
+        return kCrispasrEnhanceStreamOutCapTooSmall;
+
+    int32_t written = 0;
+    int32_t consumed = 0;
+    while (consumed < n_samples) {
+        const int block = std::min<int32_t>(n_samples - consumed, kStreamBlockInput);
+        float up_out[kStreamBlockOutput];
+        ma_uint64 frames_in = static_cast<ma_uint64>(block);
+        ma_uint64 frames_out = static_cast<ma_uint64>(kStreamBlockOutput);
+        ma_result rc =
+            ma_resampler_process_pcm_frames(&s->up, in_samples + consumed, &frames_in, up_out, &frames_out);
+        if (rc != MA_SUCCESS || frames_in != static_cast<ma_uint64>(block) ||
+            frames_out != static_cast<ma_uint64>(block) * 3) {
+            s->failed = true;
+            return kCrispasrEnhanceStreamInternalError;
+        }
+        consumed += block;
+
+        int32_t off = 0;
+        while (off < static_cast<int32_t>(frames_out)) {
+            const int take = std::min(kRnnoiseFrameSize - s->frame_fill, static_cast<int>(frames_out) - off);
+            std::memcpy(s->frame + s->frame_fill, up_out + off, static_cast<size_t>(take) * sizeof(float));
+            s->frame_fill += take;
+            off += take;
+            if (s->frame_fill == kRnnoiseFrameSize) {
+                float down_out[kRnnoiseFrameSize];
+                uint64_t down_count = 0;
+                const int32_t rc2 = stream_denoise_frame(s, down_out, &down_count);
+                if (rc2 != 0)
+                    return rc2;
+                if (down_count != kStreamOutputPerFrame ||
+                    static_cast<uint64_t>(written) + down_count > static_cast<uint64_t>(out_cap)) {
+                    s->failed = true;
+                    return kCrispasrEnhanceStreamInternalError;
+                }
+                std::memcpy(out_samples + written, down_out, static_cast<size_t>(down_count) * sizeof(float));
+                written += static_cast<int32_t>(down_count);
+                s->total_out += down_count;
+            }
+        }
+    }
+
+    s->total_in = new_total_in;
+    if (static_cast<uint64_t>(written) != available) {
+        s->failed = true;
+        return kCrispasrEnhanceStreamInternalError;
+    }
+    return written;
+}
+
+int32_t crispasr_enhance_stream_flush(CrispasrEnhanceStream* s, float* out_samples, int32_t out_cap) {
+    if (s == nullptr || s->rnnoise == nullptr)
+        return kCrispasrEnhanceStreamInvalidArgs;
+    if (s->failed)
+        return kCrispasrEnhanceStreamInternalError;
+    if (out_cap < 0)
+        return kCrispasrEnhanceStreamInvalidArgs;
+    if (out_cap > 0 && out_samples == nullptr)
+        return kCrispasrEnhanceStreamInvalidArgs;
+    if (s->flushed)
+        return 0;
+
+    // All completed frames are already emitted; what remains is the final
+    // partial frame (0..159 samples), which flush zero-pads and denoises once.
+    const uint64_t need = s->total_in - s->total_out;
+    if (need > static_cast<uint64_t>(out_cap))
+        return kCrispasrEnhanceStreamOutCapTooSmall;
+    if (s->frame_fill != static_cast<int>(need * 3)) {
+        s->failed = true;
+        return kCrispasrEnhanceStreamInternalError;
+    }
+
+    if (need > 0) {
+        std::memset(s->frame + s->frame_fill, 0,
+                    static_cast<size_t>(kRnnoiseFrameSize - s->frame_fill) * sizeof(float));
+        float down_out[kRnnoiseFrameSize];
+        uint64_t down_count = 0;
+        const int32_t rc = stream_denoise_frame(s, down_out, &down_count);
+        if (rc != 0)
+            return rc;
+        if (down_count < need) {
+            s->failed = true;
+            return kCrispasrEnhanceStreamInternalError;
+        }
+        std::memcpy(out_samples, down_out, static_cast<size_t>(need) * sizeof(float));
+        s->total_out += need;
+    }
+    s->flushed = true;
+    return static_cast<int32_t>(need);
 }
