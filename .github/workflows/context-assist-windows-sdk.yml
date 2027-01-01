@@ -45,7 +45,7 @@ jobs:
           cmake -S . -B build-test -G Ninja `
             -DCMAKE_BUILD_TYPE=Debug `
             -DCRISPASR_BUILD_TESTS=ON `
-            -DCRISPASR_BUILD_EXAMPLES=OFF `
+            -DCRISPASR_BUILD_EXAMPLES=ON `
             -DCRISPASR_BUILD_SERVER=OFF `
             -DBUILD_SHARED_LIBS=OFF `
             -DGGML_VULKAN=OFF `
