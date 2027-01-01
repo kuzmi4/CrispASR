@@ -264,14 +264,25 @@ void rnn_pitch_search(const opus_val16* x_lp, opus_val16* y, int len, int max_pi
     int shift = 0;
 #endif
     int offset;
+    opus_val16* x_lp4;
+    opus_val16* y_lp4;
+    opus_val32* xcorr;
 
     celt_assert(len > 0);
     celt_assert(max_pitch > 0);
     lag = len + max_pitch;
 
-    opus_val16 x_lp4[len >> 2];
-    opus_val16 y_lp4[lag >> 2];
-    opus_val32 xcorr[max_pitch >> 1];
+    /* MSVC has no C99 VLAs; keep the same buffers on the heap. */
+    x_lp4 = (opus_val16*)rnnoise_alloc((size_t)(len >> 2) * sizeof(opus_val16));
+    y_lp4 = (opus_val16*)rnnoise_alloc((size_t)(lag >> 2) * sizeof(opus_val16));
+    xcorr = (opus_val32*)rnnoise_alloc((size_t)(max_pitch >> 1) * sizeof(opus_val32));
+    if (x_lp4 == NULL || y_lp4 == NULL || xcorr == NULL) {
+        rnnoise_free(x_lp4);
+        rnnoise_free(y_lp4);
+        rnnoise_free(xcorr);
+        *pitch = 0;
+        return;
+    }
 
     /* Downsample by 2 again */
     for (j = 0; j < len >> 2; j++)
@@ -353,6 +364,9 @@ void rnn_pitch_search(const opus_val16* x_lp, opus_val16* y, int len, int max_pi
         offset = 0;
     }
     *pitch = 2 * best_pitch[0] - offset;
+    rnnoise_free(x_lp4);
+    rnnoise_free(y_lp4);
+    rnnoise_free(xcorr);
 }
 
 #ifdef FIXED_POINT
@@ -398,6 +412,7 @@ opus_val16 rnn_remove_doubling(opus_val16* x, int maxperiod, int minperiod, int 
     opus_val32 best_xy, best_yy;
     int offset;
     int minperiod0;
+    opus_val32* yy_lookup;
 
     minperiod0 = minperiod;
     maxperiod /= 2;
@@ -410,7 +425,10 @@ opus_val16 rnn_remove_doubling(opus_val16* x, int maxperiod, int minperiod, int 
         *T0_ = maxperiod - 1;
 
     T = T0 = *T0_;
-    opus_val32 yy_lookup[maxperiod + 1];
+    /* MSVC has no C99 VLAs; keep the same buffer on the heap. */
+    yy_lookup = (opus_val32*)rnnoise_alloc((size_t)(maxperiod + 1) * sizeof(opus_val32));
+    if (yy_lookup == NULL)
+        return 0;
     dual_inner_prod(x, x, x - T0, N, &xx, &xy);
     yy_lookup[0] = xx;
     yy = xx;
@@ -484,5 +502,6 @@ opus_val16 rnn_remove_doubling(opus_val16* x, int maxperiod, int minperiod, int 
 
     if (*T0_ < minperiod0)
         *T0_ = minperiod0;
+    rnnoise_free(yy_lookup);
     return pg;
 }

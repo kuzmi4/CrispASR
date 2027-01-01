@@ -91,9 +91,13 @@ int rnn_autocorr(const opus_val16* x, /*  in: [0...n-1] samples x   */
     int fastN = n - lag;
     int shift;
     const opus_val16* xptr;
-    opus_val16 xx[n];
+    opus_val16* xx;
     celt_assert(n > 0);
     celt_assert(overlap >= 0);
+    /* MSVC has no C99 VLAs; keep the same buffer on the heap. */
+    xx = (opus_val16*)rnnoise_alloc((size_t)n * sizeof(opus_val16));
+    if (xx == NULL)
+        return 0;
     if (overlap == 0) {
         xptr = x;
     } else {
@@ -152,5 +156,6 @@ int rnn_autocorr(const opus_val16* x, /*  in: [0...n-1] samples x   */
     }
 #endif
 
+    rnnoise_free(xx);
     return shift;
 }

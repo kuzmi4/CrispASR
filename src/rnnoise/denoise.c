@@ -29,12 +29,20 @@
 #include "config.h"
 #endif
 
+/* MSVC math.h only defines M_PI when _USE_MATH_DEFINES is set before it. */
+#ifndef _USE_MATH_DEFINES
+#define _USE_MATH_DEFINES
+#endif
+
 #include <stdlib.h>
 #include <string.h>
 #include <stdio.h>
 #include "kiss_fft.h"
 #include "common.h"
 #include <math.h>
+#ifndef M_PI
+#define M_PI 3.14159265358979323846
+#endif
 #include "rnnoise.h"
 #include "pitch.h"
 #include "arch.h"

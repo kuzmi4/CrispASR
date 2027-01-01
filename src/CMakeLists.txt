@@ -191,22 +191,20 @@ add_library(crispasr-lib
             grammar-parser.cpp
             )
 
-# RNNoise uses C99 VLAs and M_PI — both unsupported by MSVC out of the box.
-# Exclude the whole feature on Windows rather than patching vendored sources.
-if (NOT MSVC)
-    target_sources(crispasr-lib PRIVATE
-        crispasr_enhance.h
-        crispasr_enhance.cpp
-        rnnoise/rnnoise.h
-        rnnoise/denoise.c
-        rnnoise/rnn.c
-        rnnoise/rnn_data.c
-        rnnoise/pitch.c
-        rnnoise/celt_lpc.c
-        rnnoise/kiss_fft.c
-    )
-    target_compile_definitions(crispasr-lib PRIVATE CRISPASR_RNNOISE=1)
-endif()
+# RNNoise C sources are patched for MSVC (no C99 VLAs, M_PI fallback),
+# so Windows gets the same RNNoise API as macOS/Linux.
+target_sources(crispasr-lib PRIVATE
+    crispasr_enhance.h
+    crispasr_enhance.cpp
+    rnnoise/rnnoise.h
+    rnnoise/denoise.c
+    rnnoise/rnn.c
+    rnnoise/rnn_data.c
+    rnnoise/pitch.c
+    rnnoise/celt_lpc.c
+    rnnoise/kiss_fft.c
+)
+target_compile_definitions(crispasr-lib PRIVATE CRISPASR_RNNOISE=1)
 
 # RNNoise's C sources predate the strict implicit-decl errors that
 # clang 16+ defaults to. Silence those warnings on a per-file basis
