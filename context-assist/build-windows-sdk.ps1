@@ -71,6 +71,12 @@ Copy-Item "$BuildDir\bin\crispasr.dll", "$BuildDir\bin\ggml*.dll" "$stage\bin\"
 Copy-Item "$BuildDir\src\crispasr.lib", "$BuildDir\ggml\src\ggml.lib", "$BuildDir\ggml\src\ggml-base.lib" "$stage\lib\"
 Copy-Item 'include\crispasr.h', 'include\crispasr_session.h' "$stage\include\"
 Copy-Item 'ggml\include\ggml.h', 'ggml\include\ggml-alloc.h', 'ggml\include\ggml-backend.h', 'ggml\include\ggml-cpu.h' "$stage\include\"
+# Recheo pins header SHA-256 values computed on LF checkouts; normalize
+# Windows CRLF copies so the hashes stay identical across platforms.
+Get-ChildItem "$stage\include\*.h" | ForEach-Object {
+    $text = [IO.File]::ReadAllText($_.FullName) -replace "`r`n", "`n"
+    [IO.File]::WriteAllText($_.FullName, $text, [Text.UTF8Encoding]::new($false))
+}
 Copy-Item 'LICENSE', 'THIRD_PARTY_NOTICES.txt' "$stage\"
 Copy-Item 'ggml\LICENSE' "$stage\LICENSE.ggml"
 
