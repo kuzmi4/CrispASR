@@ -1,0 +1,68 @@
+name: Context-Assist Windows SDK
+
+# Builds the Windows x64 MSVC Vulkan DLL SDK consumed by Recheo
+# (crispasr-windows-x64-msvc-vulkan.zip) and checks that RNNoise is present.
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: 'Commit/tag/ref to build'
+        required: false
+        default: ''
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  build-windows-sdk:
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref || github.sha }}
+
+      - name: Submodules
+        run: git submodule update --init --depth 1 ggml third_party/c2pa-audio
+
+      - name: Install Vulkan SDK
+        shell: pwsh
+        run: |
+          $ver = & .\scripts\fetch-vulkan-sdk.ps1
+          Start-Process -FilePath .\vulkan_sdk.exe -ArgumentList "--accept-licenses","--default-answer","--confirm-command","install" -Wait
+          $sdk = "C:\VulkanSDK\$ver"
+          echo "VULKAN_SDK=$sdk" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          echo "$sdk\Bin" | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+
+      - name: Build Windows SDK
+        shell: pwsh
+        run: .\context-assist\build-windows-sdk.ps1 -OutDir dist
+
+      - name: Build and run RNNoise test
+        shell: pwsh
+        run: |
+          cmake -S . -B build-test -G Ninja `
+            -DCMAKE_BUILD_TYPE=Debug `
+            -DCRISPASR_BUILD_TESTS=ON `
+            -DCRISPASR_BUILD_EXAMPLES=OFF `
+            -DCRISPASR_BUILD_SERVER=OFF `
+            -DBUILD_SHARED_LIBS=OFF `
+            -DGGML_VULKAN=OFF `
+            -DGGML_NATIVE=OFF `
+            -DGGML_OPENMP=OFF `
+            -DCMAKE_DISABLE_FIND_PACKAGE_OpenMP=ON
+          if ($LASTEXITCODE -ne 0) { throw "test configure failed ($LASTEXITCODE)" }
+          cmake --build build-test --target test-rnnoise-stream --parallel
+          if ($LASTEXITCODE -ne 0) { throw "test build failed ($LASTEXITCODE)" }
+          $test = Get-ChildItem build-test -Recurse -Filter test-rnnoise-stream.exe | Select-Object -First 1
+          if (-not $test) { throw 'test-rnnoise-stream.exe not built' }
+          & $test.FullName "[rnnoise_stream]"
+          if ($LASTEXITCODE -ne 0) { throw "test-rnnoise-stream failed ($LASTEXITCODE)" }
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: crispasr-windows-x64-msvc-vulkan
+          path: |
+            dist/crispasr-windows-x64-msvc-vulkan.zip
+            dist/crispasr-windows-x64-msvc-vulkan.zip.sha256
